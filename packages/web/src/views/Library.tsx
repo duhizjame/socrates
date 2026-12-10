@@ -1,13 +1,215 @@
+import type { SessionSummary, Target } from "@socrates/protocol";
+import { useEffect, useState } from "preact/hooks";
+import { linkClick, navigate, sessionHref } from "../lib/router.js";
+import { useServices } from "../lib/services.js";
+import { masteryPercent } from "../lib/skills.js";
+import { agoLabel, dueLabel } from "../lib/time.js";
+import { useDueReviews } from "../lib/useDue.js";
+import { useHealth } from "../lib/useHealth.js";
 import { AppHeader } from "../parts/AppHeader.js";
+import { StatusBadge } from "../parts/StatusBadge.js";
+import "./library.css";
 
-export function Library() {
+/** The first turn's input (spec §4 "New course"). */
+export const openingRequest = (topic: string, target: Target) =>
+  `Teach me ${topic}. Target level ${target}/5.`;
+
+const TARGETS: { value: Target; label: string }[] = [
+  { value: 4, label: "4 · independent" },
+  { value: 5, label: "5 · can teach it" },
+];
+
+function NewCourse() {
+  const { api, socket } = useServices();
+  const [topic, setTopic] = useState("");
+  const [target, setTarget] = useState<Target>(4);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const start = async (e: Event) => {
+    e.preventDefault();
+    const t = topic.trim();
+    if (!t || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const meta = await api.createSession({ topic: t, target });
+      socket.send({ type: "answer", sessionId: meta.id, text: openingRequest(t, target) });
+      navigate(sessionHref(meta.id));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setBusy(false);
+    }
+  };
+
   return (
-    <>
+    <form class="card new-course" onSubmit={start}>
+      <h1>What do you want to master?</h1>
+      <div class="new-course-row">
+        <div class="field field-topic">
+          <label for="topic">Topic</label>
+          <input
+            id="topic"
+            value={topic}
+            autoComplete="off"
+            placeholder="e.g. Rust ownership, Bayesian priors, TCP congestion control"
+            onInput={(e) => setTopic(e.currentTarget.value)}
+          />
+        </div>
+        <fieldset class="field">
+          <legend>Target</legend>
+          <div class="segmented">
+            {TARGETS.map((t) => (
+              <label key={t.value} class={target === t.value ? "is-on" : ""}>
+                <input
+                  type="radio"
+                  name="target"
+                  class="sr-only"
+                  checked={target === t.value}
+                  onChange={() => setTarget(t.value)}
+                />
+                {t.label}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        <button type="submit" class="btn-primary btn-start" disabled={!topic.trim() || busy}>
+          Start diagnostic
+        </button>
+      </div>
+      <p class="hint">
+        {error ? (
+          <span class="form-error" role="alert">
+            Could not create the course: {error}
+          </span>
+        ) : (
+          "The tutor asks 3–5 placement questions before teaching anything."
+        )}
+      </p>
+    </form>
+  );
+}
+
+function CourseCard({ course }: { course: SessionSummary }) {
+  const { meta, map } = course;
+  const pct = map ? masteryPercent(map) : 0;
+  const mastered = meta.status === "mastered" || pct === 100;
+  const detail = map
+    ? `${map.skills.length} subskills · last studied ${agoLabel(meta.lastActiveAt)}`
+    : `Diagnostic in progress · started ${agoLabel(meta.createdAt)}`;
+  return (
+    <li>
+      <a class="course-card" href={sessionHref(meta.id)} onClick={linkClick}>
+        <div class="course-top">
+          <span class="course-name">{meta.topic}</span>
+          <span class="course-pct">{pct}%</span>
+        </div>
+        <div class="progress">
+          <div
+            class={mastered ? "progress-fill is-done" : "progress-fill"}
+            style={{ width: `${pct}%` }}
+          />
+        </div>
+        <span class="course-meta">
+          {mastered ? "Mastered · " : ""}
+          {detail} · target {meta.target}/5
+        </span>
+      </a>
+    </li>
+  );
+}
+
+/** Library (canvas Library board): new course, course cards, due reviews, health banner. */
+export function Library() {
+  const { api } = useServices();
+  const health = useHealth();
+  const due = useDueReviews();
+  const [courses, setCourses] = useState<SessionSummary[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.listSessions().then(
+      (list) =>
+        setCourses(
+          list
+            .filter((s) => s.meta.kind === "course")
+            .sort((a, b) => b.meta.lastActiveAt.localeCompare(a.meta.lastActiveAt)),
+        ),
+      (err: unknown) => setLoadError(String(err)),
+    );
+  }, [api]);
+
+  return (
+    <div class="library">
       <AppHeader>
-        <div class="spacer" />
-        <span class="meta">Sessions are saved locally</span>
+        <span class="spacer" />
+        <StatusBadge health={health} />
+        <span class="meta">{location.host} · sessions saved locally</span>
       </AppHeader>
-      <main class="page-message">No courses yet.</main>
-    </>
+      {health && !health.ok && (
+        <div class="banner" role="alert">
+          The claude CLI is not ready{health.message ? `: ${health.message}` : ""}. Run{" "}
+          <code>claude /login</code> on the host, then restart Socrates.
+        </div>
+      )}
+
+      <div class="library-body">
+        <NewCourse />
+
+        <div class="library-columns">
+          <section class="courses" aria-labelledby="courses-h">
+            <h2 id="courses-h" class="section-label">
+              Courses
+            </h2>
+            {loadError && <p class="empty">Could not load courses: {loadError}</p>}
+            {courses?.length === 0 && (
+              <p class="empty">No courses yet. Pick a topic above to start one.</p>
+            )}
+            {courses && courses.length > 0 && (
+              <ul class="course-grid">
+                {courses.map((c) => (
+                  <CourseCard key={c.meta.id} course={c} />
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section class="due" aria-labelledby="due-h">
+            <h2 id="due-h" class="section-label">
+              Due for spaced review{due && due.length > 0 ? ` · ${due.length}` : ""}
+            </h2>
+            <div class="due-card">
+              {due && due.length === 0 && (
+                <p class="empty due-empty">
+                  Nothing due. Skills join the queue once the tutor has tested you on them.
+                </p>
+              )}
+              {due && due.length > 0 && (
+                <ul class="due-list">
+                  {due.map((d) => {
+                    const when = dueLabel(d.dueAt);
+                    return (
+                      <li key={`${d.sessionId}:${d.skillId}`}>
+                        <a class="due-item" href={sessionHref(d.sessionId)} onClick={linkClick}>
+                          <span class="due-text">
+                            <span class="due-skill">{d.skillName}</span>
+                            <span class="due-course">
+                              {d.topic} · level {d.level}
+                            </span>
+                          </span>
+                          <span class={when.urgent ? "due-when is-urgent" : "due-when"}>
+                            {when.text}
+                          </span>
+                        </a>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
   );
 }
