@@ -107,6 +107,13 @@ describe("createApi", () => {
     });
   });
 
+  it("starts a mixed review", async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ id: "r" }), { status: 201 }));
+    const api = createApi("", fetchImpl as unknown as typeof fetch);
+    expect(await api.startReview()).toEqual({ id: "r" });
+    expect(fetchImpl).toHaveBeenCalledWith("/api/reviews", { method: "POST" });
+  });
+
   it("throws ApiError with the status and server message", async () => {
     const fetchImpl = vi.fn(
       async () => new Response(JSON.stringify({ error: "unknown session" }), { status: 404 }),

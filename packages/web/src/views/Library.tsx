@@ -1,4 +1,4 @@
-import type { SessionSummary, Target } from "@socrates/protocol";
+import type { DueItem, SessionSummary, Target } from "@socrates/protocol";
 import { useEffect, useState } from "preact/hooks";
 import { linkClick, navigate, sessionHref } from "../lib/router.js";
 import { useServices } from "../lib/services.js";
@@ -119,6 +119,37 @@ function CourseCard({ course }: { course: SessionSummary }) {
   );
 }
 
+/** Starts a mixed review of the due skills and opens it in Notebook view (spec §4). */
+function RunReview({ due }: { due: DueItem[] | null }) {
+  const { api } = useServices();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const run = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      navigate(sessionHref((await api.startReview()).id));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div class="run-review">
+      <button type="button" class="btn btn-review" disabled={!due?.length || busy} onClick={run}>
+        Run a mixed review
+      </button>
+      {error && (
+        <span class="form-error" role="alert">
+          Could not start the review: {error}
+        </span>
+      )}
+    </div>
+  );
+}
+
 /** Library (canvas Library board): new course, course cards, due reviews, health banner. */
 export function Library() {
   const { api } = useServices();
@@ -207,6 +238,7 @@ export function Library() {
                 </ul>
               )}
             </div>
+            <RunReview due={due} />
           </section>
         </div>
       </div>

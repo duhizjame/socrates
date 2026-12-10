@@ -227,3 +227,27 @@
 .due-when.is-urgent {
   color: var(--review);
 }
+
+.run-review {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.btn-review {
+  color: var(--review-ink);
+  border-color: var(--review);
+  background: var(--review-soft);
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn-review:hover:not(:disabled) {
+  color: var(--review-ink);
+  border-color: var(--review-ink);
+}
+.btn-review:disabled {
+  color: var(--muted);
+  border-color: var(--border);
+  background: var(--surface);
+  cursor: default;
+}

@@ -43,6 +43,8 @@ export function createApi(base = "", fetchImpl: typeof fetch = fetch.bind(global
         body: JSON.stringify(req),
       }),
     dueReviews: () => request<DueItem[]>("/api/review/due"),
+    /** Starts a mixed review of the due skills; the server sends its first input. */
+    startReview: () => request<SessionMeta>("/api/reviews", { method: "POST" }),
   };
 }
 export type Api = ReturnType<typeof createApi>;

@@ -43,6 +43,12 @@ function setup(over: Partial<Api> = {}) {
       },
     ]),
     createSession: vi.fn().mockResolvedValue({ ...course.meta, id: "new-id", topic: "TCP" }),
+    startReview: vi.fn().mockResolvedValue({
+      ...course.meta,
+      id: "review-id",
+      topic: "Mixed review",
+      kind: "review",
+    }),
     ...over,
   } as unknown as Api;
   render(
@@ -80,6 +86,34 @@ describe("Library", () => {
     expect(start.disabled).toBe(true);
     fireEvent.submit(start.closest("form")!);
     expect(api.createSession).not.toHaveBeenCalled();
+  });
+
+  it("runs a mixed review: starts it on the server and opens it in Notebook view", async () => {
+    const { api, sent } = setup();
+    const run = await screen.findByRole("button", { name: "Run a mixed review" });
+    await waitFor(() => expect((run as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(run);
+    await waitFor(() => expect(location.pathname).toBe("/s/review-id"));
+    expect(location.search).toBe("");
+    expect(api.startReview).toHaveBeenCalledOnce();
+    // The server sends the review's first input itself.
+    expect(sent).toEqual([]);
+  });
+
+  it("disables the mixed review when nothing is due", async () => {
+    setup({ dueReviews: vi.fn().mockResolvedValue([]) });
+    expect(await screen.findByText(/Nothing due/)).toBeTruthy();
+    const run = screen.getByRole("button", { name: "Run a mixed review" }) as HTMLButtonElement;
+    expect(run.disabled).toBe(true);
+  });
+
+  it("shows why a mixed review could not start", async () => {
+    setup({ startReview: vi.fn().mockRejectedValue(new Error("nothing is due for review")) });
+    const run = await screen.findByRole("button", { name: "Run a mixed review" });
+    await waitFor(() => expect((run as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(run);
+    expect((await screen.findByRole("alert")).textContent).toContain("nothing is due for review");
+    expect((run as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("shows a banner when the CLI is not ready", async () => {
