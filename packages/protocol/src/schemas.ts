@@ -1,0 +1,167 @@
+import { z } from "zod";
+
+/** Max UTF-8 size of a lesson's HTML (spec §3: html ≤ 200 KB). */
+export const LESSON_HTML_MAX_BYTES = 200 * 1024;
+
+/**
+ * True when `text` fits in `maxBytes` of UTF-8. Each UTF-16 code unit is 1–3 UTF-8
+ * bytes, so only strings between max/3 and max code units need an exact count.
+ */
+export function fitsUtf8Bytes(text: string, maxBytes: number): boolean {
+  if (text.length > maxBytes) return false;
+  if (text.length * 3 <= maxBytes) return true;
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c < 0x80) bytes += 1;
+    else if (c < 0x800) bytes += 2;
+    else if (c >= 0xd800 && c <= 0xdbff) {
+      bytes += 4; // surrogate pair: 2 code units → 4 bytes
+      i++;
+    } else bytes += 3;
+    if (bytes > maxBytes) return false;
+  }
+  return true;
+}
+const nonEmpty = z.string().trim().min(1);
+const isoDate = z.iso.datetime();
+
+export const SkillLevel = z.literal([0, 1, 2, 3, 4, 5]);
+export type SkillLevel = z.infer<typeof SkillLevel>;
+
+export const Skill = z.object({
+  id: nonEmpty.describe("Stable id; reuse the same id for the same skill on every call"),
+  name: nonEmpty,
+  level: SkillLevel.describe("0 = not seen … 5 = mastered"),
+  focus: z.boolean().optional().describe("True for the skill currently being taught"),
+  note: z.string().optional(),
+});
+export type Skill = z.infer<typeof Skill>;
+
+export const Target = z.literal([4, 5]);
+export type Target = z.infer<typeof Target>;
+
+export const SkillMap = z.object({
+  topic: nonEmpty,
+  target: Target,
+  skills: z
+    .array(Skill)
+    .min(1)
+    .refine((skills) => new Set(skills.map((s) => s.id)).size === skills.length, {
+      message: "skill ids must be unique",
+    }),
+  misconceptions: z.array(z.string()).optional(),
+});
+export type SkillMap = z.infer<typeof SkillMap>;
+
+export const Lesson = z.object({
+  title: nonEmpty,
+  html: z
+    .string()
+    .min(1)
+    .refine((html) => fitsUtf8Bytes(html, LESSON_HTML_MAX_BYTES), {
+      message: `html must be at most ${LESSON_HTML_MAX_BYTES} bytes`,
+    })
+    .describe("Self-contained HTML document or fragment; no external resources"),
+});
+export type Lesson = z.infer<typeof Lesson>;
+
+export const QuestionKind = z.enum([
+  "open",
+  "predict",
+  "explain",
+  "find-flaw",
+  "apply",
+  "exercise",
+]);
+export type QuestionKind = z.infer<typeof QuestionKind>;
+
+export const Question = z.object({
+  id: nonEmpty,
+  kind: QuestionKind,
+  prompt: nonEmpty.describe("The full question as the learner should read it (markdown)"),
+});
+export type Question = z.infer<typeof Question>;
+
+export const TutorEvent = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("user-answer"), text: z.string(), at: isoDate }),
+  z.object({ type: z.literal("text-delta"), text: z.string() }),
+  z.object({ type: z.literal("text"), text: z.string() }),
+  z.object({ type: z.literal("skill-map"), map: SkillMap }),
+  z.object({ type: z.literal("lesson"), lesson: Lesson }),
+  z.object({ type: z.literal("question"), question: Question }),
+  z.object({ type: z.literal("tool-activity"), tool: z.string(), summary: z.string() }),
+  z.object({
+    type: z.literal("turn-end"),
+    costUsd: z.number().optional(),
+    durationMs: z.number().optional(),
+  }),
+  z.object({ type: z.literal("error"), message: z.string(), detail: z.string().optional() }),
+]);
+export type TutorEvent = z.infer<typeof TutorEvent>;
+/** Events persisted to events.jsonl: everything except live-only text deltas. */
+export type StoredEvent = Exclude<TutorEvent, { type: "text-delta" }>;
+
+// ---- ws ----
+
+export const ClientMessage = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("answer"), sessionId: nonEmpty, text: nonEmpty }),
+  z.object({ type: z.literal("cancel"), sessionId: nonEmpty }),
+]);
+export type ClientMessage = z.infer<typeof ClientMessage>;
+
+export const ServerMessage = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("event"), sessionId: nonEmpty, event: TutorEvent }),
+  z.object({ type: z.literal("rejected"), sessionId: nonEmpty, reason: z.string() }),
+]);
+export type ServerMessage = z.infer<typeof ServerMessage>;
+
+// ---- store / API ----
+
+export const SessionMeta = z.object({
+  id: nonEmpty,
+  topic: nonEmpty,
+  target: Target,
+  kind: z.enum(["course", "review"]),
+  createdAt: isoDate,
+  lastActiveAt: isoDate,
+  status: z.enum(["active", "mastered"]),
+});
+export type SessionMeta = z.infer<typeof SessionMeta>;
+
+export const CreateSessionRequest = z.object({ topic: nonEmpty, target: Target });
+export type CreateSessionRequest = z.infer<typeof CreateSessionRequest>;
+
+export const ReviewEntry = z.object({
+  level: SkillLevel,
+  lastTestedAt: isoDate,
+  dueAt: isoDate,
+});
+export type ReviewEntry = z.infer<typeof ReviewEntry>;
+
+/** `{ [sessionId]: { [skillId]: ReviewEntry } }` */
+export const ReviewState = z.record(z.string(), z.record(z.string(), ReviewEntry));
+export type ReviewState = z.infer<typeof ReviewState>;
+
+export interface DueItem extends Pick<ReviewEntry, "level" | "dueAt"> {
+  sessionId: string;
+  topic: string;
+  skillId: string;
+  skillName: string;
+}
+
+export interface SessionSummary {
+  meta: SessionMeta;
+  map: SkillMap | null;
+}
+
+export interface SessionDetail extends SessionSummary {
+  events: StoredEvent[];
+  turnRunning: boolean;
+}
+
+export interface Health {
+  ok: boolean;
+  version?: string;
+  message?: string;
+}

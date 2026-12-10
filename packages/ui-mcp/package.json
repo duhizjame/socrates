@@ -15,6 +15,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@socrates/protocol": "workspace:*"
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@socrates/protocol": "workspace:*",
+    "zod": "^4.6.7"
   }
 }

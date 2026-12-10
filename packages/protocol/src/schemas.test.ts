@@ -1,0 +1,157 @@
+import { describe, expect, it } from "vitest";
+import {
+  ClientMessage,
+  Lesson,
+  LESSON_HTML_MAX_BYTES,
+  Question,
+  ServerMessage,
+  SessionMeta,
+  SkillMap,
+  TutorEvent,
+} from "./index.js";
+
+const map = {
+  topic: "SQL window functions",
+  target: 4,
+  skills: [
+    { id: "partition", name: "PARTITION BY", level: 2, focus: true },
+    { id: "frames", name: "Frame clauses", level: 0, note: "not yet seen" },
+  ],
+  misconceptions: ["thinks ROW_NUMBER is deterministic without ORDER BY"],
+};
+
+describe("SkillMap", () => {
+  it("parses a valid map", () => {
+    expect(SkillMap.parse(map)).toEqual(map);
+  });
+
+  it("rejects level 6", () => {
+    const bad = { ...map, skills: [{ id: "x", name: "X", level: 6 }] };
+    expect(SkillMap.safeParse(bad).success).toBe(false);
+  });
+
+  it("rejects non-integer levels", () => {
+    const bad = { ...map, skills: [{ id: "x", name: "X", level: 2.5 }] };
+    expect(SkillMap.safeParse(bad).success).toBe(false);
+  });
+
+  it("rejects empty skills", () => {
+    expect(SkillMap.safeParse({ ...map, skills: [] }).success).toBe(false);
+  });
+
+  it("rejects duplicate skill ids", () => {
+    const dup = { ...map, skills: [map.skills[0], map.skills[0]] };
+    expect(SkillMap.safeParse(dup).success).toBe(false);
+  });
+
+  it("rejects targets other than 4 or 5", () => {
+    expect(SkillMap.safeParse({ ...map, target: 3 }).success).toBe(false);
+  });
+});
+
+describe("Lesson", () => {
+  it("parses a small lesson", () => {
+    expect(Lesson.safeParse({ title: "Frames", html: "<table></table>" }).success).toBe(true);
+  });
+
+  it("accepts html at exactly the byte limit", () => {
+    const html = "a".repeat(LESSON_HTML_MAX_BYTES);
+    expect(Lesson.safeParse({ title: "Big", html }).success).toBe(true);
+  });
+
+  it("rejects html over 200 KB", () => {
+    const html = "a".repeat(LESSON_HTML_MAX_BYTES + 1);
+    expect(Lesson.safeParse({ title: "Too big", html }).success).toBe(false);
+  });
+
+  it("accepts multibyte html under the limit and counts surrogate pairs as 4 bytes", () => {
+    expect(
+      Lesson.safeParse({ title: "é", html: "é".repeat(LESSON_HTML_MAX_BYTES / 2) }).success,
+    ).toBe(true);
+    const emoji = "😀".repeat(LESSON_HTML_MAX_BYTES / 4);
+    expect(Lesson.safeParse({ title: "emoji", html: emoji }).success).toBe(true);
+    expect(Lesson.safeParse({ title: "emoji", html: emoji + "a" }).success).toBe(false);
+  });
+
+  it("counts bytes, not characters", () => {
+    // "é" is two bytes in UTF-8
+    const html = "é".repeat(LESSON_HTML_MAX_BYTES / 2 + 1);
+    expect(Lesson.safeParse({ title: "Multibyte", html }).success).toBe(false);
+  });
+});
+
+describe("Question", () => {
+  it("parses each kind", () => {
+    for (const kind of ["open", "predict", "explain", "find-flaw", "apply", "exercise"]) {
+      expect(Question.safeParse({ id: "q1", kind, prompt: "Why?" }).success).toBe(true);
+    }
+  });
+
+  it("rejects an unknown kind and an empty prompt", () => {
+    expect(Question.safeParse({ id: "q1", kind: "quiz", prompt: "Why?" }).success).toBe(false);
+    expect(Question.safeParse({ id: "q1", kind: "open", prompt: "" }).success).toBe(false);
+  });
+});
+
+describe("TutorEvent", () => {
+  const samples: unknown[] = [
+    { type: "user-answer", text: "hi", at: "2026-12-10T10:00:00.000Z" },
+    { type: "text-delta", text: "Hel" },
+    { type: "text", text: "Hello" },
+    { type: "skill-map", map },
+    { type: "lesson", lesson: { title: "t", html: "<p>x</p>" } },
+    { type: "question", question: { id: "q", kind: "open", prompt: "?" } },
+    { type: "tool-activity", tool: "Bash", summary: "ls" },
+    { type: "turn-end", costUsd: 0.01, durationMs: 1200 },
+    { type: "turn-end" },
+    { type: "error", message: "boom", detail: "stderr" },
+  ];
+
+  it.each(samples)("parses %j", (sample) => {
+    expect(TutorEvent.safeParse(sample).success).toBe(true);
+  });
+
+  it("rejects unknown types and nested invalid payloads", () => {
+    expect(TutorEvent.safeParse({ type: "nope" }).success).toBe(false);
+    expect(TutorEvent.safeParse({ type: "skill-map", map: { ...map, skills: [] } }).success).toBe(
+      false,
+    );
+  });
+});
+
+describe("ws messages", () => {
+  it("parses client messages", () => {
+    expect(ClientMessage.safeParse({ type: "answer", sessionId: "s", text: "x" }).success).toBe(
+      true,
+    );
+    expect(ClientMessage.safeParse({ type: "cancel", sessionId: "s" }).success).toBe(true);
+    expect(ClientMessage.safeParse({ type: "answer", sessionId: "s", text: "" }).success).toBe(
+      false,
+    );
+  });
+
+  it("parses server messages", () => {
+    expect(
+      ServerMessage.safeParse({ type: "event", sessionId: "s", event: { type: "text", text: "x" } })
+        .success,
+    ).toBe(true);
+    expect(
+      ServerMessage.safeParse({ type: "rejected", sessionId: "s", reason: "turn running" }).success,
+    ).toBe(true);
+  });
+});
+
+describe("SessionMeta", () => {
+  it("parses a course meta", () => {
+    const meta = {
+      id: "0b8f5c9e-1c1a-4c43-9a59-6c1f0f1d2a3b",
+      topic: "SQL",
+      target: 4,
+      kind: "course",
+      createdAt: "2026-12-10T10:00:00.000Z",
+      lastActiveAt: "2026-12-10T10:00:00.000Z",
+      status: "active",
+    };
+    expect(SessionMeta.parse(meta)).toEqual(meta);
+  });
+});
