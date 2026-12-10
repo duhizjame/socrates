@@ -188,6 +188,12 @@ importers:
       '@eslint/js':
         specifier: ^10.0.1
         version: 10.0.1(eslint@10.16.0)
+      '@socrates/server':
+        specifier: workspace:*
+        version: link:packages/server
+      '@socrates/ui-mcp':
+        specifier: workspace:*
+        version: link:packages/ui-mcp
       '@types/node':
         specifier: ^26.6.11
         version: 26.6.11
@@ -221,6 +227,9 @@ importers:
       '@socrates/protocol':
         specifier: workspace:*
         version: link:../protocol
+      '@socrates/ui-mcp':
+        specifier: workspace:*
+        version: link:../ui-mcp
 
   packages/ui-mcp:
     dependencies:
