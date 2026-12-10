@@ -178,3 +178,4 @@ export const UI_TOOLS = {
   ask_question: Question,
 } as const;
 export type UiToolName = keyof typeof UI_TOOLS;
+export type UiToolInput<K extends UiToolName> = z.infer<(typeof UI_TOOLS)[K]>;
