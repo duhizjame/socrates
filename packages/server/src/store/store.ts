@@ -13,6 +13,9 @@ import type { z } from "zod";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/** Whether `id` has the form of a session id (a v4-style UUID). */
+export const isSessionId = (id: string): boolean => UUID.test(id);
+
 export type NewSession = Pick<SessionMeta, "topic" | "target" | "kind">;
 
 /**

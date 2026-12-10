@@ -9,6 +9,7 @@ import {
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from "fastify";
 import WebSocket from "ws";
 import type { HarnessAdapter } from "../harness/index.js";
+import { MAX_REVIEW_SKILLS, REVIEW_TOPIC, reviewPrompt } from "../review/mixed.js";
 import { dueQueue } from "../review/schedule.js";
 import type { Store } from "../store/store.js";
 import { TurnRunner } from "./turns.js";
@@ -22,7 +23,7 @@ export interface AppOptions {
   logger?: FastifyServerOptions["logger"];
 }
 
-/** REST + WebSocket API of spec §4 (`POST /api/reviews` arrives with M4). */
+/** REST + WebSocket API of spec §4. */
 export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   const { store, harness, now = () => new Date() } = opts;
   const app = Fastify({ logger: opts.logger ?? true });
@@ -62,9 +63,22 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     return { meta, map, events, turnRunning: turns.isRunning(id) } satisfies SessionDetail;
   });
 
-  app.get("/api/review/due", async () => {
+  const due = async () => {
     const [review, sessions] = await Promise.all([store.readReview(), store.listSessions()]);
     return dueQueue(review, sessions, now());
+  };
+
+  app.get("/api/review/due", due);
+
+  // Mixed review (spec §4): a `review` session whose first turn drills the soonest-due
+  // skills, under namespaced ids that let its skill maps be written back to the courses.
+  app.post("/api/reviews", async (_req, reply) => {
+    const items = (await due()).slice(0, MAX_REVIEW_SKILLS);
+    if (items.length === 0) return reply.code(409).send({ error: "nothing is due for review" });
+    const meta = await store.createSession({ topic: REVIEW_TOPIC, target: 5, kind: "review" });
+    const rejected = await turns.answer(meta.id, reviewPrompt(items));
+    if (rejected) throw new Error(`could not start the review: ${rejected}`);
+    return reply.code(201).send(meta);
   });
 
   app.get("/api/ws", { websocket: true }, (socket) => {

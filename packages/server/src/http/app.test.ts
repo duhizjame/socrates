@@ -275,6 +275,70 @@ describe("turn pipeline over ws", () => {
   });
 });
 
+describe("POST /api/reviews", () => {
+  /** A course placed on a map, with `review.json` entries due at `dueAt`. */
+  async function seedCourse(topic: string, dueAt: string) {
+    const meta = await store.createSession({ topic, target: 4, kind: "course" });
+    await store.writeMap(meta.id, {
+      topic,
+      target: 4,
+      skills: [
+        { id: "basics", name: `${topic} basics`, level: 2 },
+        { id: "unseen", name: `${topic} later`, level: 0 },
+      ],
+    });
+    await store.updateReview((state) => ({
+      ...state,
+      [meta.id]: {
+        basics: { level: 2, lastTestedAt: NOW.toISOString(), dueAt },
+        unseen: { level: 0, lastTestedAt: NOW.toISOString(), dueAt },
+      },
+    }));
+    return meta;
+  }
+
+  it("creates a review session and starts its drill over the due skills", async () => {
+    const sql = await seedCourse("SQL", "2026-12-09T00:00:00.000Z");
+    const tcp = await seedCourse("TCP", "2026-12-10T06:00:00.000Z");
+    const later = await seedCourse("Rust", "2026-12-30T00:00:00.000Z");
+    const client = await connect();
+
+    const res = await app.inject({ method: "POST", url: "/api/reviews" });
+    expect(res.statusCode).toBe(201);
+    const meta = res.json<SessionMeta>();
+    expect(meta).toMatchObject({ kind: "review", topic: "Mixed review", status: "active" });
+
+    await client.waitFor(isEvent(meta.id, "turn-end"));
+    expect(harness.calls).toHaveLength(1);
+    const call = harness.calls[0]!;
+    expect(call).toMatchObject({ sessionId: meta.id, cwd: store.workDir(meta.id), isFirst: true });
+    expect(call.input).toMatch(/^Review drill/);
+    // Due skills, namespaced by course and soonest first; level 0 and not-yet-due left out.
+    expect(call.input.indexOf(`"${sql.id}:basics"`)).toBeGreaterThan(0);
+    expect(call.input.indexOf(`"${tcp.id}:basics"`)).toBeGreaterThan(
+      call.input.indexOf(`"${sql.id}:basics"`),
+    );
+    expect(call.input).not.toContain(":unseen");
+    expect(call.input).not.toContain(later.id);
+
+    const detail = await getSession(meta.id);
+    expect(detail.events[0]).toMatchObject({ type: "user-answer", text: call.input });
+    // The review session is not a course: it neither joins the queue nor gets entries.
+    const due = (await app.inject("/api/review/due")).json<DueItem[]>();
+    expect(due.every((d) => d.sessionId !== meta.id)).toBe(true);
+    expect((await store.readReview())[meta.id]).toBeUndefined();
+  });
+
+  it("refuses with 409 when nothing is due", async () => {
+    await seedCourse("Rust", "2026-12-30T00:00:00.000Z");
+    const res = await app.inject({ method: "POST", url: "/api/reviews" });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: "nothing is due for review" });
+    expect((await store.listSessions()).filter((s) => s.meta.kind === "review")).toEqual([]);
+    expect(harness.calls).toHaveLength(0);
+  });
+});
+
 const isTurnEnd = (type: string) => type === "turn-end";
 
 async function waitUntil(cond: () => boolean, timeoutMs = 5_000) {
