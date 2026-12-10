@@ -1,0 +1,13 @@
+.git
+.gitignore
+.env
+data
+coverage
+test-results
+playwright-report
+node_modules
+**/node_modules
+**/dist
+docs
+scripts
+*.log
