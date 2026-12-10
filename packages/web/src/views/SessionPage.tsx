@@ -1,9 +1,10 @@
 import { useHealth } from "../lib/useHealth.js";
 import { useDueSkillIds } from "../lib/useDue.js";
-import { linkClick, type SessionView } from "../lib/router.js";
+import { linkClick, sessionHref, type SessionView } from "../lib/router.js";
 import { useSession } from "../lib/useSession.js";
 import { AppHeader } from "../parts/AppHeader.js";
 import { StatusBadge } from "../parts/StatusBadge.js";
+import { ChatView } from "./ChatView.js";
 import { NotebookView } from "./NotebookView.js";
 import "./session.css";
 
@@ -37,6 +38,7 @@ export function SessionPage({ id, view }: { id: string; view: SessionView }) {
   }
 
   const { meta } = session;
+  const other: SessionView = view === "chat" ? "notebook" : "chat";
   return (
     <div class={`session session-${view}`}>
       <AppHeader>
@@ -48,11 +50,18 @@ export function SessionPage({ id, view }: { id: string; view: SessionView }) {
         <span class="spacer" />
         <StatusBadge health={health} />
         <span class="meta">{view === "notebook" ? "Notebook · " : ""}auto-saved</span>
+        <a class="btn" href={sessionHref(id, other)} onClick={linkClick}>
+          {other === "chat" ? "Chat view" : "Notebook view"}
+        </a>
         <a class="btn" href="/" onClick={linkClick}>
           Library
         </a>
       </AppHeader>
-      <NotebookView session={session} dueSkillIds={dueSkillIds} />
+      {view === "chat" ? (
+        <ChatView session={session} dueSkillIds={dueSkillIds} />
+      ) : (
+        <NotebookView session={session} dueSkillIds={dueSkillIds} />
+      )}
     </div>
   );
 }

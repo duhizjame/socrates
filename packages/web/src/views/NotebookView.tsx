@@ -3,7 +3,7 @@ import { useMemo } from "preact/hooks";
 import { groupCells, type Cell } from "../lib/cells.js";
 import { focusSkill, masteryPercent } from "../lib/skills.js";
 import type { SessionHandle } from "../lib/useSession.js";
-import { useStickToBottom } from "../lib/scroll.js";
+import { useViewScroll } from "../lib/scroll.js";
 import type { Command } from "../parts/CommandChips.js";
 import { Composer } from "../parts/Composer.js";
 import { Markdown } from "../parts/Markdown.js";
@@ -133,7 +133,7 @@ function NotebookCell({ cell }: { cell: Cell }) {
 export function NotebookView({ session, dueSkillIds }: ViewProps) {
   const { events, turnRunning, liveText, map, meta } = session;
   const { cells } = useMemo(() => groupCells(events, { turnRunning }), [events, turnRunning]);
-  useStickToBottom([events.length, liveText]);
+  useViewScroll(`${meta!.id}:notebook`, [events.length, liveText]);
 
   return (
     <div class="nb-layout">

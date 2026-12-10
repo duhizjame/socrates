@@ -217,3 +217,109 @@
 .nb-after-text code {
   font-size: 0.92em;
 }
+
+/* ---- Chat (board A) ---- */
+
+.chat-layout {
+  display: flex;
+  flex-wrap: wrap;
+  flex-grow: 1;
+}
+.chat-main {
+  flex: 999 1 560px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 32px 28px 0;
+}
+.chat-column {
+  width: 100%;
+  max-width: 760px;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  flex-grow: 1;
+}
+.chat-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  flex-grow: 1;
+}
+.chat-tutor {
+  display: flex;
+  gap: 14px;
+}
+.chat-avatar {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 700;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.chat-tutor-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  flex-grow: 1;
+}
+.chat-tutor .prose {
+  line-height: 1.5;
+}
+.chat-question {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.chat-question-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.chat-user {
+  align-self: flex-end;
+  max-width: 78%;
+  background: var(--ink);
+  color: #fff;
+  padding: 12px 16px;
+  border-radius: 14px 14px 4px 14px;
+  font-size: 15px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+.chat-live .prose {
+  color: var(--muted);
+}
+.chat-composer {
+  position: sticky;
+  bottom: 0;
+  padding: 12px 0 24px;
+  background: linear-gradient(to bottom, transparent, var(--ground) 16px);
+}
+.chat-side {
+  flex: 1 1 340px;
+  max-width: 100%;
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+  padding: 28px 24px;
+}
+@media (min-width: 900px) {
+  .chat-side {
+    flex: 0 0 360px;
+  }
+  .chat-side > * {
+    position: sticky;
+    top: 28px;
+  }
+}
