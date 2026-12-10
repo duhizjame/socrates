@@ -9,25 +9,28 @@ export interface Config {
   port: number;
   dataDir: string;
   turnTimeoutMs: number;
-  harness: "claude" | "fake";
+  harness: "claude" | "agy" | "fake";
+  agyModel?: string;
 }
 
 /**
  * Server config from env: `HOST` (default 127.0.0.1; the container sets 0.0.0.0),
  * `PORT` (4747), `DATA_DIR` (<repo>/data), `TURN_TIMEOUT_MS` (5 min), `HARNESS`
- * (`claude` | `fake`).
+ * (`claude` | `agy` | `fake`), `AGY_MODEL` (optional model override for `HARNESS=agy`).
  */
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const harness = env.HARNESS ?? "claude";
-  if (harness !== "claude" && harness !== "fake") {
-    throw new Error(`HARNESS must be "claude" or "fake", got "${harness}"`);
+  if (harness !== "claude" && harness !== "agy" && harness !== "fake") {
+    throw new Error(`HARNESS must be "claude", "agy", or "fake", got "${harness}"`);
   }
+  const agyModel = env.AGY_MODEL?.trim() || undefined;
   return {
     host: env.HOST || "127.0.0.1",
     port: positiveInt(env, "PORT", 4747),
     dataDir: env.DATA_DIR ? resolve(env.DATA_DIR) : join(REPO_ROOT, "data"),
     turnTimeoutMs: positiveInt(env, "TURN_TIMEOUT_MS", 300_000),
     harness,
+    ...(agyModel ? { agyModel } : {}),
   };
 }
 

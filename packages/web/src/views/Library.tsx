@@ -206,16 +206,17 @@ export function Library() {
       </AppHeader>
       {health && !health.ok && (
         <div class="banner" role="alert">
-          The claude CLI is not ready
+          {health.message?.includes("agy") ? "The agy CLI is not ready" : "The claude CLI is not ready"}
           {health.message ? `: ${health.message.replace(/\.?$/, ".")}` : "."}
-          {!health.message?.includes("CLAUDE_CODE_OAUTH_TOKEN") && (
-            <>
-              {" "}
-              Run <code>claude /login</code> on the host, or (in Docker on macOS) run{" "}
-              <code>claude setup-token</code> and set <code>CLAUDE_CODE_OAUTH_TOKEN</code> (or{" "}
-              <code>ANTHROPIC_API_KEY</code>) in <code>.env</code>, then restart Socrates.
-            </>
-          )}
+          {!health.message?.includes("CLAUDE_CODE_OAUTH_TOKEN") &&
+            !health.message?.includes("agy") && (
+              <>
+                {" "}
+                Run <code>claude /login</code> on the host, or (in Docker on macOS) run{" "}
+                <code>claude setup-token</code> and set <code>CLAUDE_CODE_OAUTH_TOKEN</code> (or{" "}
+                <code>ANTHROPIC_API_KEY</code>) in <code>.env</code>, then restart Socrates.
+              </>
+            )}
         </div>
       )}
 

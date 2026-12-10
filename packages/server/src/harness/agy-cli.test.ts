@@ -1,0 +1,120 @@
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { TutorEvent } from "@socrates/protocol";
+import { describe, expect, it } from "vitest";
+import { AgyCliAdapter, type HarnessAdapter, type TurnOptions } from "./index.js";
+
+const FAKE_AGY = fileURLToPath(new URL("../../test/fake-agy.mjs", import.meta.url));
+const SYSTEM_PROMPT = fileURLToPath(new URL("../../../../prompt/ui-protocol.md", import.meta.url));
+
+function adapter(env: Record<string, string>, opts: { timeoutMs?: number; model?: string } = {}) {
+  return new AgyCliAdapter({
+    bin: FAKE_AGY,
+    systemPromptPath: SYSTEM_PROMPT,
+    timeoutMs: opts.timeoutMs ?? 10_000,
+    model: opts.model,
+    env: { ...process.env, ...env },
+    log: () => {},
+  });
+}
+
+function turn(overrides: Partial<TurnOptions> = {}): TurnOptions {
+  return {
+    sessionId: "11111111-1111-4111-8111-111111111111",
+    cwd: mkdtempSync(join(tmpdir(), "socrates-agy-turn-")),
+    input: "Teach me SQL",
+    isFirst: true,
+    signal: new AbortController().signal,
+    ...overrides,
+  };
+}
+
+async function collect(h: HarnessAdapter, opts: TurnOptions): Promise<TutorEvent[]> {
+  const events: TutorEvent[] = [];
+  for await (const e of h.runTurn(opts)) events.push(e);
+  return events;
+}
+
+const types = (events: TutorEvent[]) =>
+  events.filter((e) => e.type !== "text-delta").map((e) => e.type);
+
+describe("AgyCliAdapter", () => {
+  it("stages the workspace plugin, streams events, and persists conversation id for resume", async () => {
+    const argvFile = join(mkdtempSync(join(tmpdir(), "socrates-agy-argv-")), "argv.json");
+    const first = turn();
+    const events = await collect(
+      adapter({ FAKE_AGY_ARGV: argvFile, FAKE_AGY_CONV_ID: "agy-abc-123" }),
+      first,
+    );
+    expect(types(events)).toEqual(["text", "question", "turn-end"]);
+
+    // Plugin staged into the session's work dir.
+    const pluginDir = join(first.cwd, ".agents", "plugins", "socrates-ui");
+    expect(existsSync(join(pluginDir, "plugin.json"))).toBe(true);
+    expect(existsSync(join(pluginDir, "mcp_config.json"))).toBe(true);
+    expect(readFileSync(join(pluginDir, "rules", "AGENTS.md"), "utf8")).toContain("socrates-ui_ui");
+
+    // First turn has no --resume.
+    const firstArgv = JSON.parse(readFileSync(argvFile, "utf8")) as { args: string[]; cwd: string };
+    expect(firstArgv.args.slice(0, 2)).toEqual(["-p", "Teach me SQL"]);
+    expect(firstArgv.args).toContain("--output-format");
+    expect(firstArgv.args).not.toContain("--resume");
+
+    // Second turn resumes the saved agy conversation id and forwards contextDir + model.
+    const second = turn({
+      cwd: first.cwd,
+      isFirst: false,
+      contextDir: "/tmp/ref-repo",
+    });
+    await collect(adapter({ FAKE_AGY_ARGV: argvFile }, { model: "gemini-4-neon-medium" }), second);
+    const secondArgv = JSON.parse(readFileSync(argvFile, "utf8")) as { args: string[] };
+    expect(secondArgv.args[secondArgv.args.indexOf("--resume") + 1]).toBe("agy-abc-123");
+    expect(secondArgv.args[secondArgv.args.indexOf("--add-dir") + 1]).toBe("/tmp/ref-repo");
+    expect(secondArgv.args[secondArgv.args.indexOf("--model") + 1]).toBe("gemini-4-neon-medium");
+  });
+
+  it("reports non-zero exit, error results, silent exits, timeouts, and aborts", async () => {
+    const failed = await collect(adapter({ FAKE_AGY_MODE: "fail" }), turn());
+    expect(failed.at(-1)).toMatchObject({ type: "error", message: "agy exited with code 3" });
+
+    const errRes = await collect(adapter({ FAKE_AGY_MODE: "error-result" }), turn());
+    expect(errRes).toEqual([{ type: "error", message: "quota exceeded" }]);
+
+    const silent = await collect(adapter({ FAKE_AGY_MODE: "silent" }), turn());
+    expect(silent).toEqual([{ type: "error", message: "agy exited without a result" }]);
+
+    const timedOut = await collect(
+      adapter({ FAKE_AGY_MODE: "hang" }, { timeoutMs: 250 }),
+      turn(),
+    );
+    expect(timedOut.at(-1)).toEqual({ type: "error", message: "turn timed out after 0.25s" });
+
+    const controller = new AbortController();
+    const aborted: TutorEvent[] = [];
+    for await (const e of adapter({ FAKE_AGY_MODE: "hang" }).runTurn(
+      turn({ signal: controller.signal }),
+    )) {
+      aborted.push(e);
+      if (e.type === "text-delta") controller.abort();
+    }
+    expect(aborted.at(-1)).toEqual({ type: "error", message: "cancelled" });
+  });
+
+  it("reports health for logged-in, logged-out, and missing binaries", async () => {
+    expect(await adapter({}).health()).toEqual({ ok: true, version: "1.5.28" });
+
+    const loggedOut = await adapter({ FAKE_AGY_LOGGED_IN: "false" }).health();
+    expect(loggedOut.ok).toBe(false);
+    expect(loggedOut.version).toBe("1.5.28");
+    expect(loggedOut.message).toMatch(/agy login/);
+
+    const missing = await new AgyCliAdapter({
+      bin: "/no/such/agy",
+      systemPromptPath: SYSTEM_PROMPT,
+      timeoutMs: 1000,
+    }).health();
+    expect(missing).toEqual({ ok: false, message: "agy CLI not found: /no/such/agy" });
+  });
+});

@@ -16,20 +16,22 @@ describe("loadConfig", () => {
     });
   });
 
-  it("reads PORT, HOST, DATA_DIR, TURN_TIMEOUT_MS and HARNESS", () => {
+  it("reads PORT, HOST, DATA_DIR, TURN_TIMEOUT_MS, HARNESS and AGY_MODEL", () => {
     const config = loadConfig({
       PORT: "8080",
       HOST: "0.0.0.0",
       DATA_DIR: "rel/data",
       TURN_TIMEOUT_MS: "1000",
-      HARNESS: "fake",
+      HARNESS: "agy",
+      AGY_MODEL: "gemini-4-neon-medium",
     });
     expect(config).toEqual({
       host: "0.0.0.0",
       port: 8080,
       dataDir: join(process.cwd(), "rel/data"),
       turnTimeoutMs: 1000,
-      harness: "fake",
+      harness: "agy",
+      agyModel: "gemini-4-neon-medium",
     });
   });
 

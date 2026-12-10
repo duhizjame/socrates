@@ -67,6 +67,12 @@ To work on the UI without making real Claude API calls, run with the fixture-bac
 HARNESS=fake pnpm dev
 ```
 
+To run locally with the Antigravity CLI (`agy`) instead of Claude Code (using your host `agy login`):
+
+```bash
+HARNESS=agy pnpm dev
+```
+
 ### Useful scripts
 
 | Command | What it does |
@@ -130,7 +136,8 @@ Claude Code's own CLI transcripts live in `~/.claude` (mounted at `/home/node/.c
 | `PORT` | `4747` | Port the Fastify server listens on. |
 | `DATA_DIR` | `./data` (`/data` in Docker) | Directory for sessions, review state, work dirs, and `ui-mcp.json`. |
 | `TURN_TIMEOUT_MS` | `300000` (5 min) | Per-turn timeout in milliseconds before `claude -p` is terminated. |
-| `HARNESS` | `claude` | Harness implementation: `claude` (real CLI) or `fake` (fixture replay for UI dev). |
+| `HARNESS` | `claude` | Harness implementation: `claude` (Claude Code CLI), `agy` (Antigravity CLI), or `fake` (fixture replay for UI dev). |
+| `AGY_MODEL` | — | Optional model override passed to `agy --model` when `HARNESS=agy`. |
 | `CLAUDE_CODE_OAUTH_TOKEN` | — | OAuth token from `claude setup-token` (for Docker when Keychain auth isn't available). |
 | `ANTHROPIC_API_KEY` | — | Anthropic API key alternative to `CLAUDE_CODE_OAUTH_TOKEN`. |
 
