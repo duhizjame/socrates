@@ -1,0 +1,172 @@
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { TutorEvent } from "@socrates/protocol";
+import { describe, expect, it } from "vitest";
+import { ClaudeCliAdapter, FakeHarness, type HarnessAdapter, type TurnOptions } from "./index.js";
+
+const FAKE_CLAUDE = fileURLToPath(new URL("../../test/fake-claude.mjs", import.meta.url));
+const fixture = (name: string) =>
+  fileURLToPath(new URL(`../../../../fixtures/${name}.jsonl`, import.meta.url));
+
+function adapter(env: Record<string, string>, timeoutMs = 10_000) {
+  return new ClaudeCliAdapter({
+    bin: FAKE_CLAUDE,
+    mcpConfigPath: "/cfg/ui-mcp.json",
+    systemPromptPath: "/cfg/ui-protocol.md",
+    timeoutMs,
+    env: { ...process.env, ...env },
+    log: () => {},
+  });
+}
+
+function turn(overrides: Partial<TurnOptions> = {}): TurnOptions {
+  return {
+    sessionId: "11111111-1111-4111-8111-111111111111",
+    cwd: mkdtempSync(join(tmpdir(), "socrates-turn-")),
+    input: "Teach me SQL",
+    isFirst: true,
+    signal: new AbortController().signal,
+    ...overrides,
+  };
+}
+
+async function collect(h: HarnessAdapter, opts: TurnOptions): Promise<TutorEvent[]> {
+  const events: TutorEvent[] = [];
+  for await (const e of h.runTurn(opts)) events.push(e);
+  return events;
+}
+
+const types = (events: TutorEvent[]) =>
+  events.filter((e) => e.type !== "text-delta").map((e) => e.type);
+
+describe("ClaudeCliAdapter", () => {
+  it("streams parsed events from a successful turn, with production argv and cwd", async () => {
+    const argvFile = join(mkdtempSync(join(tmpdir(), "socrates-argv-")), "argv.json");
+    const opts = turn();
+    const events = await collect(
+      adapter({
+        FAKE_CLAUDE_FIXTURE: fixture("diagnostic-first-turn"),
+        FAKE_CLAUDE_ARGV: argvFile,
+      }),
+      opts,
+    );
+    expect(types(events)).toEqual(["tool-activity", "question", "text", "turn-end"]);
+
+    const { args, cwd } = JSON.parse(readFileSync(argvFile, "utf8"));
+    expect(args.slice(0, 4)).toEqual(["-p", "Teach me SQL", "--session-id", opts.sessionId]);
+    expect(args).toContain("--strict-mcp-config");
+    expect(args[args.indexOf("--mcp-config") + 1]).toBe("/cfg/ui-mcp.json");
+    expect(cwd).toMatch(/socrates-turn-/);
+  });
+
+  it("resumes the session on later turns", async () => {
+    const argvFile = join(mkdtempSync(join(tmpdir(), "socrates-argv-")), "argv.json");
+    const opts = turn({ isFirst: false });
+    await collect(
+      adapter({ FAKE_CLAUDE_FIXTURE: fixture("answer-plain"), FAKE_CLAUDE_ARGV: argvFile }),
+      opts,
+    );
+    const { args } = JSON.parse(readFileSync(argvFile, "utf8"));
+    expect(args.slice(2, 4)).toEqual(["--resume", opts.sessionId]);
+  });
+
+  it("reports a non-zero exit as an error with the last 20 stderr lines", async () => {
+    const events = await collect(adapter({ FAKE_CLAUDE_MODE: "fail" }), turn());
+    expect(events[0]).toEqual({ type: "text-delta", text: "partial" });
+    const error = events.at(-1);
+    expect(error).toMatchObject({ type: "error", message: "claude exited with code 3" });
+    const detail = error?.type === "error" ? (error.detail ?? "") : "";
+    expect(detail.split("\n")).toHaveLength(20);
+    expect(detail).toMatch(/^stderr line 11\n/);
+    expect(detail).toMatch(/stderr line 30$/);
+  });
+
+  it("does not add a second error when the stream already reported one", async () => {
+    const events = await collect(adapter({ FAKE_CLAUDE_MODE: "error-result" }), turn());
+    expect(events).toEqual([
+      { type: "error", message: "error_during_execution", detail: "API overloaded" },
+    ]);
+  });
+
+  it("reports a clean exit without a result as an error", async () => {
+    const events = await collect(adapter({ FAKE_CLAUDE_MODE: "silent" }), turn());
+    expect(events).toEqual([{ type: "error", message: "claude exited without a result" }]);
+  });
+
+  it("kills the process on timeout", async () => {
+    const started = Date.now();
+    const events = await collect(adapter({ FAKE_CLAUDE_MODE: "hang" }, 300), turn());
+    expect(events.at(-1)).toMatchObject({
+      type: "error",
+      message: expect.stringMatching(/timed out/),
+    });
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  it("kills the process when aborted", async () => {
+    const controller = new AbortController();
+    const events: TutorEvent[] = [];
+    for await (const e of adapter({ FAKE_CLAUDE_MODE: "hang" }).runTurn(
+      turn({ signal: controller.signal }),
+    )) {
+      events.push(e);
+      if (e.type === "text-delta") controller.abort();
+    }
+    expect(events.at(-1)).toEqual({ type: "error", message: "cancelled" });
+  });
+
+  it("reports a missing executable", async () => {
+    const h = new ClaudeCliAdapter({
+      bin: "/nonexistent/claude",
+      mcpConfigPath: "x",
+      systemPromptPath: "y",
+      timeoutMs: 1000,
+      log: () => {},
+    });
+    expect(await collect(h, turn())).toEqual([
+      { type: "error", message: "claude CLI not found: /nonexistent/claude" },
+    ]);
+    expect(await h.health()).toMatchObject({
+      ok: false,
+      message: expect.stringMatching(/not found/),
+    });
+  });
+
+  it("health reports version and login state without leaking account details", async () => {
+    expect(await adapter({}).health()).toEqual({ ok: true, version: "9.9.9" });
+    const loggedOut = await adapter({ FAKE_CLAUDE_LOGGED_IN: "false" }).health();
+    expect(loggedOut).toMatchObject({ ok: false, version: "9.9.9" });
+    expect(loggedOut.message).toMatch(/login/i);
+    expect(JSON.stringify(loggedOut)).not.toContain("example.com");
+  });
+});
+
+describe("FakeHarness", () => {
+  it("replays fixtures in order, repeating the last one", async () => {
+    const h = new FakeHarness([fixture("diagnostic-first-turn"), fixture("answer-plain")]);
+    const first = await collect(h, turn());
+    const second = await collect(h, turn({ isFirst: false }));
+    const third = await collect(h, turn({ isFirst: false }));
+    expect(types(first)).toEqual(["tool-activity", "question", "text", "turn-end"]);
+    expect(types(second)).toEqual(types(third));
+    expect(h.calls.map((c) => c.isFirst)).toEqual([true, false, false]);
+  });
+
+  it("stops with a cancelled error when aborted", async () => {
+    const controller = new AbortController();
+    const h = new FakeHarness([fixture("diagnostic-first-turn")]);
+    const events: TutorEvent[] = [];
+    for await (const e of h.runTurn(turn({ signal: controller.signal }))) {
+      events.push(e);
+      if (e.type === "text-delta") controller.abort();
+    }
+    expect(events.at(-1)).toEqual({ type: "error", message: "cancelled" });
+    expect(events.some((e) => e.type === "turn-end")).toBe(false);
+  });
+
+  it("is always healthy", async () => {
+    expect(await new FakeHarness([]).health()).toEqual({ ok: true, version: "fake" });
+  });
+});
