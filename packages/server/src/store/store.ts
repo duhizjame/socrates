@@ -60,6 +60,11 @@ export class Store {
     return this.readJson(join(this.sessionDir(id), "meta.json"), SessionMeta);
   }
 
+  /** Like `getMeta`, but a malformed id names no session instead of throwing. */
+  findMeta(id: string): Promise<SessionMeta | null> {
+    return UUID.test(id) ? this.getMeta(id) : Promise.resolve(null);
+  }
+
   updateMeta(id: string, patch: Partial<Omit<SessionMeta, "id">>): Promise<SessionMeta> {
     return this.updateJson(join(this.sessionDir(id), "meta.json"), SessionMeta, (meta) => {
       if (!meta) throw new Error(`unknown session ${id}`);

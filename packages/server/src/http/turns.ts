@@ -1,0 +1,136 @@
+import type {
+  ServerMessage,
+  SessionMeta,
+  SkillMap,
+  StoredEvent,
+  TutorEvent,
+} from "@socrates/protocol";
+import type { HarnessAdapter } from "../harness/index.js";
+import { scheduleSkills } from "../review/schedule.js";
+import type { Store } from "../store/store.js";
+
+export type Broadcast = (message: ServerMessage) => void;
+
+export interface TurnRunnerOptions {
+  store: Store;
+  harness: HarnessAdapter;
+  broadcast: Broadcast;
+  now: () => Date;
+  log: (message: string) => void;
+}
+
+/** Why an answer was not started, sent back to the client as `rejected`. */
+export type Rejection = "unknown session" | "a turn is already running";
+
+type Kind = SessionMeta["kind"];
+
+/**
+ * Whether the CLI conversation exists, so the turn must `--resume`: any stored tutor
+ * output proves it. Errors alone do not (e.g. the CLI was missing or not logged in).
+ */
+const isTutorOutput = (e: StoredEvent) => e.type !== "user-answer" && e.type !== "error";
+
+/**
+ * Runs tutor turns (spec §4 "One turn"): one turn per session at a time; every event is
+ * persisted (except `text-delta`) and then broadcast; `skill-map` also updates map.json
+ * and the review schedule.
+ */
+export class TurnRunner {
+  private readonly running = new Map<
+    string,
+    { controller: AbortController; done: Promise<void> }
+  >();
+  /** Sessions known to have a CLI conversation; saves re-reading their history. */
+  private readonly started = new Set<string>();
+
+  constructor(private readonly opts: TurnRunnerOptions) {}
+
+  isRunning(sessionId: string): boolean {
+    return this.running.has(sessionId);
+  }
+
+  /** Starts a turn in the background, or says why it cannot start. */
+  async answer(sessionId: string, text: string): Promise<Rejection | null> {
+    if (this.running.has(sessionId)) return "a turn is already running";
+    // Claim the lock before any await so a concurrent answer is rejected.
+    const controller = new AbortController();
+    let release!: () => void;
+    const done = new Promise<void>((resolve) => (release = resolve));
+    this.running.set(sessionId, { controller, done });
+    const unlock = () => {
+      this.running.delete(sessionId);
+      release();
+    };
+    const meta = await this.opts.store.findMeta(sessionId);
+    if (!meta) {
+      unlock();
+      return "unknown session";
+    }
+    void this.run(sessionId, meta.kind, text, controller.signal).finally(unlock);
+    return null;
+  }
+
+  /** Aborts the session's running turn, if any; the turn ends with a `cancelled` error. */
+  cancel(sessionId: string): void {
+    this.running.get(sessionId)?.controller.abort();
+  }
+
+  /** Aborts every running turn and waits for them to finish. */
+  async close(): Promise<void> {
+    const turns = [...this.running.values()];
+    for (const t of turns) t.controller.abort();
+    await Promise.all(turns.map((t) => t.done));
+  }
+
+  private async run(id: string, kind: Kind, text: string, signal: AbortSignal) {
+    const { store, harness, now, log } = this.opts;
+    try {
+      const at = now().toISOString();
+      const [isFirst] = await Promise.all([
+        this.isFirstTurn(id),
+        this.emit(id, kind, { type: "user-answer", text, at }),
+        store.updateMeta(id, { lastActiveAt: at }),
+      ]);
+
+      const events = harness.runTurn({
+        sessionId: id,
+        cwd: store.workDir(id),
+        input: text,
+        isFirst,
+        signal,
+      });
+      for await (const event of events) await this.emit(id, kind, event);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      log(`turn ${id} failed: ${message}`);
+      await this.emit(id, kind, { type: "error", message }).catch((e: unknown) =>
+        log(`turn ${id}: could not record the error: ${String(e)}`),
+      );
+    }
+  }
+
+  private async isFirstTurn(id: string): Promise<boolean> {
+    if (this.started.has(id)) return false;
+    return !(await this.opts.store.readEvents(id)).some(isTutorOutput);
+  }
+
+  /** Persist first, so a client that sees `turn-end` can reload a complete history. */
+  private async emit(id: string, kind: Kind, event: TutorEvent) {
+    if (event.type !== "text-delta") {
+      if (isTutorOutput(event)) this.started.add(id);
+      await this.opts.store.appendEvent(id, event);
+      if (event.type === "skill-map") await this.applyMap(id, kind, event.map);
+    }
+    this.opts.broadcast({ type: "event", sessionId: id, event });
+  }
+
+  private async applyMap(id: string, kind: Kind, map: SkillMap) {
+    const { store, now } = this.opts;
+    await Promise.all([
+      store.writeMap(id, map),
+      // Review sessions write levels back to their source courses instead (M4.2).
+      kind === "course" &&
+        store.updateReview((state) => ({ ...state, [id]: scheduleSkills(state[id], map, now()) })),
+    ]);
+  }
+}

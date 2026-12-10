@@ -1,0 +1,283 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type {
+  DueItem,
+  SessionDetail,
+  SessionMeta,
+  SessionSummary,
+  ServerMessage,
+  TutorEvent,
+} from "@socrates/protocol";
+import type { FastifyInstance } from "fastify";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type WebSocket from "ws";
+import { FakeHarness } from "../harness/index.js";
+import { Store } from "../store/store.js";
+import { buildApp } from "./app.js";
+
+const fixture = (name: string) =>
+  fileURLToPath(new URL(`../../../../fixtures/${name}.jsonl`, import.meta.url));
+
+const NOW = new Date("2026-12-10T12:00:00.000Z");
+let clock = NOW;
+
+let store: Store;
+let harness: FakeHarness;
+let app: FastifyInstance;
+
+async function start(fixtures: string[], lineDelayMs = 0) {
+  store = new Store(mkdtempSync(join(tmpdir(), "socrates-http-")), () => {});
+  harness = new FakeHarness(fixtures.map(fixture), { lineDelayMs });
+  app = await buildApp({ store, harness, now: () => clock, logger: false });
+  await app.ready();
+}
+
+beforeEach(() => {
+  clock = NOW;
+  return start(["diagnostic-first-turn", "diagnostic-complete-skill-map"]);
+});
+afterEach(() => app.close());
+
+async function createSession(): Promise<SessionMeta> {
+  const res = await app.inject({
+    method: "POST",
+    url: "/api/sessions",
+    payload: { topic: "SQL", target: 4 },
+  });
+  expect(res.statusCode).toBe(201);
+  return res.json<SessionMeta>();
+}
+
+async function getSession(id: string): Promise<SessionDetail> {
+  return (await app.inject(`/api/sessions/${id}`)).json<SessionDetail>();
+}
+
+/** A ws client that records every server message. */
+async function connect() {
+  const ws: WebSocket = await app.injectWS("/api/ws");
+  const messages: ServerMessage[] = [];
+  const waiters: Array<() => void> = [];
+  ws.on("message", (data) => {
+    messages.push(JSON.parse(data.toString()) as ServerMessage);
+    waiters.forEach((w) => w());
+  });
+  /** Resolves once a message matching `pred` has arrived. */
+  const waitFor = (pred: (m: ServerMessage) => boolean) =>
+    new Promise<ServerMessage>((resolve) => {
+      const check = () => {
+        const found = messages.find(pred);
+        if (found) resolve(found);
+      };
+      waiters.push(check);
+      check();
+    });
+  const send = (msg: unknown) => ws.send(JSON.stringify(msg));
+  return { ws, messages, waitFor, send };
+}
+
+const isEvent =
+  (sessionId: string, type: TutorEvent["type"]) =>
+  (m: ServerMessage): boolean =>
+    m.type === "event" && m.sessionId === sessionId && m.event.type === type;
+
+const eventTypes = (messages: ServerMessage[], sessionId: string) =>
+  messages.flatMap((m) =>
+    m.type === "event" && m.sessionId === sessionId && m.event.type !== "text-delta"
+      ? [m.event.type]
+      : [],
+  );
+
+describe("REST routes", () => {
+  it("reports harness health", async () => {
+    const res = await app.inject("/api/health");
+    expect(res.json()).toEqual({ ok: true, version: "fake" });
+  });
+
+  it("creates, lists and loads a session", async () => {
+    const meta = await createSession();
+    expect(meta).toMatchObject({ topic: "SQL", target: 4, kind: "course", status: "active" });
+
+    const list = (await app.inject("/api/sessions")).json<SessionSummary[]>();
+    expect(list).toEqual([{ meta, map: null }]);
+
+    expect(await getSession(meta.id)).toEqual({ meta, map: null, events: [], turnRunning: false });
+  });
+
+  it("rejects an invalid new session", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/sessions",
+      payload: { topic: "", target: 3 },
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it("returns 404 for unknown or malformed session ids", async () => {
+    for (const id of ["00000000-0000-4000-8000-000000000000", "..%2Fetc"]) {
+      expect((await app.inject(`/api/sessions/${id}`)).statusCode).toBe(404);
+    }
+  });
+});
+
+describe("turn pipeline over ws", () => {
+  it("runs create → answer → events persisted and broadcast, with map and review", async () => {
+    const meta = await createSession();
+    const client = await connect();
+
+    client.send({ type: "answer", sessionId: meta.id, text: "Teach me SQL. Target level 4/5." });
+    await client.waitFor(isEvent(meta.id, "turn-end"));
+
+    const firstTurn = ["user-answer", "tool-activity", "question", "text", "turn-end"];
+    expect(eventTypes(client.messages, meta.id)).toEqual(firstTurn);
+    expect(client.messages.some(isEvent(meta.id, "text-delta"))).toBe(true);
+
+    const afterFirst = await getSession(meta.id);
+    expect(afterFirst.events.map((e) => e.type)).toEqual(firstTurn);
+    expect(afterFirst.events[0]).toEqual({
+      type: "user-answer",
+      text: "Teach me SQL. Target level 4/5.",
+      at: NOW.toISOString(),
+    });
+    expect(afterFirst.turnRunning).toBe(false);
+    expect(afterFirst.meta.lastActiveAt).toBe(NOW.toISOString());
+    expect(harness.calls[0]).toMatchObject({
+      sessionId: meta.id,
+      cwd: store.workDir(meta.id),
+      input: "Teach me SQL. Target level 4/5.",
+      isFirst: true,
+    });
+
+    // Second turn resumes the conversation and places the learner on the skill map.
+    client.send({ type: "answer", sessionId: meta.id, text: "SELECT * FROM t" });
+    await waitUntil(() => eventTypes(client.messages, meta.id).filter(isTurnEnd).length === 2);
+    expect(harness.calls[1]?.isFirst).toBe(false);
+
+    const detail = await getSession(meta.id);
+    const mapEvent = detail.events.find((e) => e.type === "skill-map");
+    expect(mapEvent).toBeDefined();
+    expect(detail.map).toEqual(mapEvent?.type === "skill-map" ? mapEvent.map : null);
+    expect(detail.events.map((e) => e.type)).toEqual(eventTypes(client.messages, meta.id));
+
+    // Every skill is scheduled; taught ones (level > 0) come due within 16 days.
+    const review = await store.readReview();
+    expect(Object.keys(review[meta.id] ?? {})).toEqual(detail.map?.skills.map((s) => s.id));
+    expect(Object.values(review[meta.id] ?? {})[0]?.lastTestedAt).toBe(NOW.toISOString());
+    clock = new Date(NOW.getTime() + 16 * 86_400_000);
+    const due = (await app.inject("/api/review/due")).json<DueItem[]>();
+    const taught = detail.map?.skills.filter((s) => s.level > 0) ?? [];
+    expect(due.map((d) => d.skillId).sort()).toEqual(taught.map((s) => s.id).sort());
+  });
+
+  it("broadcasts to every connected client", async () => {
+    const meta = await createSession();
+    const a = await connect();
+    const b = await connect();
+    a.send({ type: "answer", sessionId: meta.id, text: "hi" });
+    await Promise.all([
+      a.waitFor(isEvent(meta.id, "turn-end")),
+      b.waitFor(isEvent(meta.id, "turn-end")),
+    ]);
+    expect(eventTypes(b.messages, meta.id)).toEqual(eventTypes(a.messages, meta.id));
+  });
+
+  it("rejects a second answer while a turn is running", async () => {
+    await app.close();
+    await start(["diagnostic-first-turn"], 5);
+    const meta = await createSession();
+    const client = await connect();
+
+    client.send({ type: "answer", sessionId: meta.id, text: "first" });
+    await client.waitFor(isEvent(meta.id, "user-answer"));
+    expect((await getSession(meta.id)).turnRunning).toBe(true);
+
+    client.send({ type: "answer", sessionId: meta.id, text: "second" });
+    const rejected = await client.waitFor((m) => m.type === "rejected");
+    expect(rejected).toEqual({
+      type: "rejected",
+      sessionId: meta.id,
+      reason: "a turn is already running",
+    });
+
+    await client.waitFor(isEvent(meta.id, "turn-end"));
+    const answers = (await getSession(meta.id)).events.filter((e) => e.type === "user-answer");
+    expect(answers).toHaveLength(1);
+    expect(harness.calls).toHaveLength(1);
+  });
+
+  it("rejects answers for unknown sessions and ignores malformed messages", async () => {
+    const client = await connect();
+    client.ws.send("not json");
+    client.send({ type: "answer", text: "no session id" });
+    const sessionId = "00000000-0000-4000-8000-000000000000";
+    client.send({ type: "answer", sessionId, text: "hi" });
+    expect(await client.waitFor((m) => m.type === "rejected")).toEqual({
+      type: "rejected",
+      sessionId,
+      reason: "unknown session",
+    });
+    expect(client.messages).toHaveLength(1);
+  });
+
+  it("cancels a running turn and releases the lock", async () => {
+    await app.close();
+    await start(["diagnostic-first-turn", "answer-plain"], 5);
+    const meta = await createSession();
+    const client = await connect();
+
+    client.send({ type: "answer", sessionId: meta.id, text: "first" });
+    await client.waitFor(isEvent(meta.id, "text-delta"));
+    client.send({ type: "cancel", sessionId: meta.id });
+    await client.waitFor(isEvent(meta.id, "error"));
+
+    const detail = await getSession(meta.id);
+    expect(detail.turnRunning).toBe(false);
+    expect(detail.events.at(-1)).toEqual({ type: "error", message: "cancelled" });
+    expect(detail.events.some((e) => e.type === "turn-end")).toBe(false);
+
+    // The lock is free again: the next answer starts a new turn.
+    client.send({ type: "answer", sessionId: meta.id, text: "again" });
+    await client.waitFor(isEvent(meta.id, "turn-end"));
+    expect(harness.calls).toHaveLength(2);
+  });
+
+  it("emits an error event when the harness throws", async () => {
+    await app.close();
+    await start([]);
+    const meta = await createSession();
+    const client = await connect();
+    client.send({ type: "answer", sessionId: meta.id, text: "hi" });
+    const error = await client.waitFor(isEvent(meta.id, "error"));
+    expect(error).toMatchObject({ event: { message: "FakeHarness has no fixtures" } });
+    expect((await getSession(meta.id)).events.map((e) => e.type)).toEqual(["user-answer", "error"]);
+  });
+});
+
+const isTurnEnd = (type: string) => type === "turn-end";
+
+async function waitUntil(cond: () => boolean, timeoutMs = 5_000) {
+  const started = Date.now();
+  while (!cond()) {
+    if (Date.now() - started > timeoutMs) throw new Error("waitUntil timed out");
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+describe("static hosting", () => {
+  it("serves the web build with index.html as the client-route fallback", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "socrates-web-"));
+    writeFileSync(join(dir, "index.html"), "<!doctype html><title>Socrates</title>");
+    const web = await buildApp({ store, harness, staticDir: dir, logger: false });
+    try {
+      for (const url of ["/", "/s/abc?view=chat"]) {
+        const res = await web.inject(url);
+        expect(res.statusCode).toBe(200);
+        expect(res.body).toContain("<title>Socrates</title>");
+      }
+      expect((await web.inject("/api/nope")).statusCode).toBe(404);
+    } finally {
+      await web.close();
+    }
+  });
+});

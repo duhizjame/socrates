@@ -36,6 +36,7 @@ describe("Store sessions", () => {
     expect(await store.getMeta("00000000-0000-4000-8000-000000000000")).toBeNull();
     await expect(store.getMeta("../etc")).rejects.toThrow(/invalid session id/);
     expect(() => store.workDir("../../x")).toThrow(/invalid session id/);
+    expect(await store.findMeta("../etc")).toBeNull();
   });
 
   it("lists sessions with their maps, most recently active first", async () => {
