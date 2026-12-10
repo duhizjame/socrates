@@ -123,13 +123,18 @@ export const SessionMeta = z.object({
   topic: nonEmpty,
   target: Target,
   kind: z.enum(["course", "review"]),
+  contextDir: nonEmpty.optional(),
   createdAt: isoDate,
   lastActiveAt: isoDate,
   status: z.enum(["active", "mastered"]),
 });
 export type SessionMeta = z.infer<typeof SessionMeta>;
 
-export const CreateSessionRequest = z.object({ topic: nonEmpty, target: Target });
+export const CreateSessionRequest = z.object({
+  topic: nonEmpty,
+  target: Target,
+  contextDir: nonEmpty.optional(),
+});
 export type CreateSessionRequest = z.infer<typeof CreateSessionRequest>;
 
 export const ReviewEntry = z.object({

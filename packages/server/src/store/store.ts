@@ -16,7 +16,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** Whether `id` has the form of a session id (a v4-style UUID). */
 export const isSessionId = (id: string): boolean => UUID.test(id);
 
-export type NewSession = Pick<SessionMeta, "topic" | "target" | "kind">;
+export type NewSession = Pick<SessionMeta, "topic" | "target" | "kind" | "contextDir">;
 
 /**
  * Session and review files under the data dir (spec §3 "store"):

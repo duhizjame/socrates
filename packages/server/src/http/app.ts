@@ -1,3 +1,6 @@
+import { stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import fastifyStatic from "@fastify/static";
 import fastifyWebsocket from "@fastify/websocket";
 import {
@@ -52,7 +55,19 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   app.post("/api/sessions", async (req, reply) => {
     const body = CreateSessionRequest.safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: body.error.message });
-    return reply.code(201).send(await store.createSession({ ...body.data, kind: "course" }));
+    let contextDir: string | undefined;
+    if (body.data.contextDir) {
+      const resolved = await resolveContextDir(body.data.contextDir);
+      if (!resolved) {
+        return reply
+          .code(400)
+          .send({ error: `context folder not found or not a directory: ${body.data.contextDir}` });
+      }
+      contextDir = resolved;
+    }
+    return reply
+      .code(201)
+      .send(await store.createSession({ ...body.data, contextDir, kind: "course" }));
   });
 
   app.get<{ Params: { id: string } }>("/api/sessions/:id", async (req, reply) => {
@@ -116,4 +131,16 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   }
 
   return app;
+}
+
+/** Expands a leading `~` and verifies the path exists and is a directory; null otherwise. */
+async function resolveContextDir(raw: string): Promise<string | null> {
+  const expanded =
+    raw === "~" ? homedir() : raw.startsWith("~/") ? join(homedir(), raw.slice(2)) : raw;
+  const resolved = resolve(expanded);
+  try {
+    return (await stat(resolved)).isDirectory() ? resolved : null;
+  } catch {
+    return null;
+  }
 }

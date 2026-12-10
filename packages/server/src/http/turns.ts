@@ -67,7 +67,7 @@ export class TurnRunner {
       unlock();
       return "unknown session";
     }
-    void this.run(sessionId, meta.kind, text, controller.signal).then((ending) => {
+    void this.run(sessionId, meta, text, controller.signal).then((ending) => {
       // Free the session before clients hear the turn ended, so they can answer at once.
       unlock();
       for (const event of ending) this.broadcast(sessionId, event);
@@ -91,8 +91,9 @@ export class TurnRunner {
    * Runs the turn; returns its ending events (`turn-end` / `error`), already persisted but
    * not yet broadcast, because the harness may still be shutting the CLI down.
    */
-  private async run(id: string, kind: Kind, text: string, signal: AbortSignal) {
+  private async run(id: string, meta: SessionMeta, text: string, signal: AbortSignal) {
     const { store, harness, now, log } = this.opts;
+    const { kind, contextDir } = meta;
     const ending: TutorEvent[] = [];
     try {
       const at = now().toISOString();
@@ -105,6 +106,7 @@ export class TurnRunner {
       const events = harness.runTurn({
         sessionId: id,
         cwd: store.workDir(id),
+        ...(contextDir ? { contextDir } : {}),
         input: text,
         isFirst,
         signal,

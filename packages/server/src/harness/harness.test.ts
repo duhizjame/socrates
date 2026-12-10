@@ -70,6 +70,18 @@ describe("ClaudeCliAdapter", () => {
     );
     const { args } = JSON.parse(readFileSync(argvFile, "utf8"));
     expect(args.slice(2, 4)).toEqual(["--resume", opts.sessionId]);
+    expect(args).not.toContain("--add-dir");
+  });
+
+  it("passes --add-dir when contextDir is set", async () => {
+    const argvFile = join(mkdtempSync(join(tmpdir(), "socrates-argv-")), "argv.json");
+    const opts = turn({ contextDir: "/tmp/reference-repo" });
+    await collect(
+      adapter({ FAKE_CLAUDE_FIXTURE: fixture("answer-plain"), FAKE_CLAUDE_ARGV: argvFile }),
+      opts,
+    );
+    const { args } = JSON.parse(readFileSync(argvFile, "utf8"));
+    expect(args[args.indexOf("--add-dir") + 1]).toBe("/tmp/reference-repo");
   });
 
   it("reports a non-zero exit as an error with the last 20 stderr lines", async () => {

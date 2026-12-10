@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ClientMessage,
+  CreateSessionRequest,
   Lesson,
   LESSON_HTML_MAX_BYTES,
   Question,
@@ -153,5 +154,23 @@ describe("SessionMeta", () => {
       status: "active",
     };
     expect(SessionMeta.parse(meta)).toEqual(meta);
+    expect(SessionMeta.parse({ ...meta, contextDir: "/tmp/repo" })).toEqual({
+      ...meta,
+      contextDir: "/tmp/repo",
+    });
+    expect(SessionMeta.safeParse({ ...meta, contextDir: "   " }).success).toBe(false);
+  });
+
+  it("validates CreateSessionRequest with optional contextDir", () => {
+    expect(CreateSessionRequest.parse({ topic: "SQL", target: 4 })).toEqual({
+      topic: "SQL",
+      target: 4,
+    });
+    expect(
+      CreateSessionRequest.parse({ topic: "SQL", target: 5, contextDir: " ~/repo " }),
+    ).toEqual({ topic: "SQL", target: 5, contextDir: "~/repo" });
+    expect(
+      CreateSessionRequest.safeParse({ topic: "SQL", target: 4, contextDir: "  " }).success,
+    ).toBe(false);
   });
 });

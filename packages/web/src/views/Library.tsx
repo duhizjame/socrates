@@ -11,8 +11,10 @@ import { StatusBadge } from "../parts/StatusBadge.js";
 import "./library.css";
 
 /** The first turn's input (spec §4 "New course"). */
-export const openingRequest = (topic: string, target: Target) =>
-  `Teach me ${topic}. Target level ${target}/5.`;
+export const openingRequest = (topic: string, target: Target, contextDir?: string) =>
+  contextDir
+    ? `Teach me ${topic}. Target level ${target}/5. Use the folder ${contextDir} as read-only context.`
+    : `Teach me ${topic}. Target level ${target}/5.`;
 
 const TARGETS: { value: Target; label: string }[] = [
   { value: 4, label: "4 · independent" },
@@ -22,6 +24,7 @@ const TARGETS: { value: Target; label: string }[] = [
 function NewCourse() {
   const { api, socket } = useServices();
   const [topic, setTopic] = useState("");
+  const [contextDir, setContextDir] = useState("");
   const [target, setTarget] = useState<Target>(4);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -29,12 +32,21 @@ function NewCourse() {
   const start = async (e: Event) => {
     e.preventDefault();
     const t = topic.trim();
+    const dir = contextDir.trim();
     if (!t || busy) return;
     setBusy(true);
     setError(null);
     try {
-      const meta = await api.createSession({ topic: t, target });
-      socket.send({ type: "answer", sessionId: meta.id, text: openingRequest(t, target) });
+      const meta = await api.createSession({
+        topic: t,
+        target,
+        ...(dir ? { contextDir: dir } : {}),
+      });
+      socket.send({
+        type: "answer",
+        sessionId: meta.id,
+        text: openingRequest(t, target, meta.contextDir),
+      });
       navigate(sessionHref(meta.id));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -77,6 +89,16 @@ function NewCourse() {
           Start diagnostic
         </button>
       </div>
+      <div class="field field-context">
+        <label for="context-dir">Context folder (optional)</label>
+        <input
+          id="context-dir"
+          value={contextDir}
+          autoComplete="off"
+          placeholder="e.g. ~/projects/my-app — exposed to the tutor as read-only reference"
+          onInput={(e) => setContextDir(e.currentTarget.value)}
+        />
+      </div>
       <p class="hint">
         {error ? (
           <span class="form-error" role="alert">
@@ -114,6 +136,11 @@ function CourseCard({ course }: { course: SessionSummary }) {
           {mastered ? "Mastered · " : ""}
           {detail} · target {meta.target}/5
         </span>
+        {meta.contextDir && (
+          <span class="course-context" title={meta.contextDir}>
+            {meta.contextDir}
+          </span>
+        )}
       </a>
     </li>
   );

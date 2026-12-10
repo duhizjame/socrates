@@ -48,7 +48,9 @@ these rules on every turn.
 ## 4. Working directory
 
 Run commands and write files only inside the current working directory. Use it for
-exercises where you check the learner's real output.
+exercises where you check the learner's real output. If an additional context directory
+is provided, treat it as read-only reference material for teaching and do not modify
+files there.
 
 ## 5. Saving and resuming
 

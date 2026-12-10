@@ -80,6 +80,43 @@ describe("Library", () => {
     ]);
   });
 
+  it("starts a course with an optional context folder and displays it on course cards", async () => {
+    const { api, sent } = setup({
+      listSessions: vi.fn().mockResolvedValue([
+        {
+          ...course,
+          meta: { ...course.meta, contextDir: "/Users/me/projects/rust-app" },
+        },
+      ]),
+      createSession: vi.fn().mockResolvedValue({
+        ...course.meta,
+        id: "ctx-id",
+        topic: "Architecture",
+        contextDir: "/Users/me/projects/my-app",
+      }),
+    });
+    expect(await screen.findByText("/Users/me/projects/rust-app")).toBeTruthy();
+
+    fireEvent.input(screen.getByLabelText("Topic"), { target: { value: "Architecture" } });
+    fireEvent.input(screen.getByLabelText("Context folder (optional)"), {
+      target: { value: "  ~/projects/my-app  " },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start diagnostic" }));
+    await waitFor(() => expect(location.pathname).toBe("/s/ctx-id"));
+    expect(api.createSession).toHaveBeenCalledWith({
+      topic: "Architecture",
+      target: 4,
+      contextDir: "~/projects/my-app",
+    });
+    expect(sent).toEqual([
+      {
+        type: "answer",
+        sessionId: "ctx-id",
+        text: "Teach me Architecture. Target level 4/5. Use the folder /Users/me/projects/my-app as read-only context.",
+      },
+    ]);
+  });
+
   it("does not start without a topic", () => {
     const { api } = setup();
     const start = screen.getByRole("button", { name: "Start diagnostic" }) as HTMLButtonElement;

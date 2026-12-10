@@ -114,6 +114,37 @@ describe("REST routes", () => {
     expect(res.statusCode).toBe(400);
   });
 
+  it("accepts a valid contextDir and forwards it to the harness", async () => {
+    const contextDir = mkdtempSync(join(tmpdir(), "socrates-ctx-"));
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/sessions",
+      payload: { topic: "Codebase", target: 4, contextDir },
+    });
+    expect(res.statusCode).toBe(201);
+    const meta = res.json<SessionMeta>();
+    expect(meta.contextDir).toBe(contextDir);
+
+    const client = await connect();
+    client.send({ type: "answer", sessionId: meta.id, text: "Teach me." });
+    await client.waitFor(isEvent(meta.id, "turn-end"));
+    expect(harness.calls[0]).toMatchObject({ sessionId: meta.id, contextDir });
+  });
+
+  it("rejects a nonexistent contextDir", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/sessions",
+      payload: {
+        topic: "Codebase",
+        target: 4,
+        contextDir: join(tmpdir(), "definitely-does-not-exist-socrates"),
+      },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json<{ error: string }>().error).toContain("context folder");
+  });
+
   it("returns 404 for unknown or malformed session ids", async () => {
     for (const id of ["00000000-0000-4000-8000-000000000000", "..%2Fetc"]) {
       expect((await app.inject(`/api/sessions/${id}`)).statusCode).toBe(404);

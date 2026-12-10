@@ -41,6 +41,7 @@ export class ClaudeCliAdapter implements HarnessAdapter {
         isFirst: turn.isFirst,
         mcpConfigPath: this.opts.mcpConfigPath,
         systemPromptPath: this.opts.systemPromptPath,
+        contextDir: turn.contextDir,
       }),
       {
         cwd: turn.cwd,

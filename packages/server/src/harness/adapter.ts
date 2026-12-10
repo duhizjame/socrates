@@ -4,6 +4,8 @@ export interface TurnOptions {
   sessionId: string;
   /** The tutor's working directory for this session. */
   cwd: string;
+  /** Optional read-only reference directory passed to the CLI via `--add-dir`. */
+  contextDir?: string;
   input: string;
   /** First turn of the session: create the CLI conversation instead of resuming it. */
   isFirst: boolean;

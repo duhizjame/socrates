@@ -28,6 +28,8 @@ export interface ClaudeTurnArgs {
   isFirst: boolean;
   mcpConfigPath: string;
   systemPromptPath: string;
+  /** Optional read-only reference directory exposed to Claude via `--add-dir`. */
+  contextDir?: string;
 }
 
 /** argv (without the executable) for one `claude -p` turn, as in spec §3. */
@@ -40,6 +42,7 @@ export function claudeTurnArgs(a: ClaudeTurnArgs): string[] {
     a.mcpConfigPath,
     "--append-system-prompt-file",
     a.systemPromptPath,
+    ...(a.contextDir ? ["--add-dir", a.contextDir] : []),
     ...FIXED_ARGS,
   ];
 }
