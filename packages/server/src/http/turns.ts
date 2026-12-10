@@ -143,17 +143,24 @@ export class TurnRunner {
     this.opts.broadcast({ type: "event", sessionId, event });
   }
 
-  /** Course maps reschedule the course; review maps write back to their source courses. */
+  /**
+   * Course maps reschedule the course. Review maps write back to their source courses; the
+   * skill the previous review map focused on has been quizzed since, so it counts as drilled.
+   */
   private async applyMap(id: string, kind: Kind, map: SkillMap) {
     const { store, now, log } = this.opts;
+    if (kind === "course") {
+      await Promise.all([
+        store.writeMap(id, map),
+        store.updateReview((state) => ({ ...state, [id]: scheduleSkills(state[id], map, now()) })),
+      ]);
+      return;
+    }
+    const previous = await store.readMap(id);
+    const drilled = new Set(previous?.skills.filter((s) => s.focus).map((s) => s.id));
     await Promise.all([
       store.writeMap(id, map),
-      kind === "course"
-        ? store.updateReview((state) => ({
-            ...state,
-            [id]: scheduleSkills(state[id], map, now()),
-          }))
-        : writeBackReviewMap(store, map, now(), log),
+      writeBackReviewMap(store, map, drilled, now(), log),
     ]);
   }
 }

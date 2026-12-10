@@ -47,5 +47,6 @@ describe("reviewPrompt", () => {
     expect(prompt).toContain("quiz without warning, one question at a time");
     expect(prompt).toContain("update_skill_map");
     expect(prompt).toContain("exactly these skill ids");
+    expect(prompt).toContain("mark the skill you are about to quiz with focus: true");
   });
 });

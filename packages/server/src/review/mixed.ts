@@ -33,7 +33,7 @@ export function reviewPrompt(due: readonly DueItem[]): string {
       "re-teach when an answer shows a gap. Report levels with update_skill_map using " +
       'exactly these skill ids and names (topic "Mixed review", target 5): send every ' +
       "skill above with its current level, raise, hold or drop a level after each answer, " +
-      "and mark the skill you just quizzed with focus: true. Finish when every skill has " +
-      "been tested once.",
+      "and mark the skill you are about to quiz with focus: true. Finish when every skill " +
+      "has been tested once.",
   ].join("\n\n");
 }

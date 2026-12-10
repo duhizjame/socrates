@@ -329,17 +329,18 @@ describe("POST /api/reviews", () => {
     expect((await store.readReview())[meta.id]).toBeUndefined();
   });
 
-  it("writes the review's level changes back to the source course", async () => {
+  it("writes back to the source course once the focused skill has been quizzed", async () => {
     const sql = await seedCourse("SQL", "2026-12-09T00:00:00.000Z");
     await app.close();
     const reviewTurn: HarnessAdapter = {
-      async *runTurn() {
+      async *runTurn({ isFirst }) {
+        // Turn 1 focuses basics before quizzing it; turn 2 reports it held after the answer.
         yield {
           type: "skill-map",
           map: {
             topic: "Mixed review",
             target: 5,
-            skills: [{ id: `${sql.id}:basics`, name: "SQL basics", level: 3, focus: true }],
+            skills: [{ id: `${sql.id}:basics`, name: "SQL basics", level: 2, focus: isFirst }],
           },
         };
         yield { type: "turn-end" };
@@ -352,13 +353,17 @@ describe("POST /api/reviews", () => {
 
     const meta = (await app.inject({ method: "POST", url: "/api/reviews" })).json<SessionMeta>();
     await client.waitFor(isEvent(meta.id, "turn-end"));
+    // Focused but not yet quizzed: the course's schedule is untouched.
+    expect((await store.readReview())[sql.id]?.basics?.dueAt).toBe("2026-12-09T00:00:00.000Z");
 
+    client.send({ type: "answer", sessionId: meta.id, text: "my answer" });
+    await waitUntil(() => eventTypes(client.messages, meta.id).filter(isTurnEnd).length === 2);
     expect((await getSession(meta.id)).map?.skills[0]?.id).toBe(`${sql.id}:basics`);
-    expect((await store.readMap(sql.id))?.skills[0]).toMatchObject({ id: "basics", level: 3 });
+    expect((await store.readMap(sql.id))?.skills[0]).toMatchObject({ id: "basics", level: 2 });
     expect((await store.readReview())[sql.id]?.basics).toEqual({
-      level: 3,
+      level: 2,
       lastTestedAt: NOW.toISOString(),
-      dueAt: new Date(NOW.getTime() + 4 * 86_400_000).toISOString(),
+      dueAt: new Date(NOW.getTime() + 2 * 86_400_000).toISOString(),
     });
   });
 

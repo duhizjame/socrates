@@ -51,7 +51,8 @@ beforeEach(async () => {
   tcp = await course("TCP", skills({ id: "basics", name: "Handshake", level: 2 }));
 });
 
-const write = (map: SkillMap) => writeBackReviewMap(store, map, NOW, (m) => logs.push(m));
+const write = (map: SkillMap, drilled: string[] = []) =>
+  writeBackReviewMap(store, map, new Set(drilled), NOW, (m) => logs.push(m));
 
 describe("writeBackReviewMap", () => {
   it("writes a level change to the right course and skill, map and review schedule", async () => {
@@ -80,13 +81,15 @@ describe("writeBackReviewMap", () => {
     expect(review[tcp.id]?.basics).toEqual({ level: 2, ...old });
   });
 
-  it("counts a held level as tested when the review drilled it (focus)", async () => {
+  it("counts a held level as tested only when the review drilled it", async () => {
+    const tcpBasics = reviewSkillId(tcp.id, "basics");
     await write(
       reviewMap(
-        { id: reviewSkillId(tcp.id, "basics"), name: "Handshake", level: 2, focus: true },
-        // Held, not drilled here; its course's own focus must not make it count as tested.
-        { id: reviewSkillId(sql.id, "basics"), name: "SELECT basics", level: 2 },
+        { id: tcpBasics, name: "Handshake", level: 2 },
+        // Focus marks what the review quizzes next: not tested yet, nor is the course's focus.
+        { id: reviewSkillId(sql.id, "basics"), name: "SELECT basics", level: 2, focus: true },
       ),
+      [tcpBasics],
     );
     const review = await store.readReview();
     expect(review[tcp.id]?.basics).toEqual({

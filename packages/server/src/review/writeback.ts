@@ -1,18 +1,19 @@
 import type { Skill, SkillMap } from "@socrates/protocol";
 import type { Store } from "../store/store.js";
-import { parseReviewSkillId } from "./mixed.js";
+import { parseReviewSkillId, reviewSkillId } from "./mixed.js";
 import { scheduleSkills } from "./schedule.js";
 
 /**
  * Writes a mixed review's skill map back to its source courses (spec §4 "Mixed review"):
  * each skill id `"<sessionId>:<skillId>"` names a course skill, whose level is copied into
- * that course's map.json and rescheduled in review.json. Skills the review marks as focus
- * count as drilled, so a held level there also counts as tested. Ids that name no course
+ * that course's map.json and rescheduled in review.json. Skills in `drilled` (review skill
+ * ids just quizzed) count as tested even if their level held. Ids that name no course
  * skill are logged and ignored.
  */
 export async function writeBackReviewMap(
   store: Store,
   map: SkillMap,
+  drilled: ReadonlySet<string>,
   now: Date,
   log: (message: string) => void,
 ): Promise<void> {
@@ -27,7 +28,7 @@ export async function writeBackReviewMap(
     bySource.set(ref.sessionId, reviewed.set(ref.skillId, skill));
   }
   await Promise.all(
-    [...bySource].map(([id, reviewed]) => writeBackCourse(store, id, reviewed, now, log)),
+    [...bySource].map(([id, reviewed]) => writeBackCourse(store, id, reviewed, drilled, now, log)),
   );
 }
 
@@ -35,6 +36,7 @@ async function writeBackCourse(
   store: Store,
   id: string,
   reviewed: Map<string, Skill>,
+  drilledIds: ReadonlySet<string>,
   now: Date,
   log: (message: string) => void,
 ) {
@@ -56,7 +58,9 @@ async function writeBackCourse(
   }
   if (!map) return;
 
-  const drilled = new Set([...reviewed].filter(([, s]) => s.focus).map(([skillId]) => skillId));
+  const drilled = new Set(
+    [...reviewed.keys()].filter((skillId) => drilledIds.has(reviewSkillId(id, skillId))),
+  );
   // The course's own focus marks what it teaches next, not what this review tested.
   const unfocused = { ...map, skills: map.skills.map(({ focus: _, ...s }) => s) };
   await store.updateReview((state) => ({
