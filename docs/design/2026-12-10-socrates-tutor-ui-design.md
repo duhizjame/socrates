@@ -171,7 +171,8 @@ temp file + rename.
 rose or held while it was the focus or under review: `lastTestedAt = now`,
 `dueAt = now + INTERVAL_DAYS[level]` with `INTERVAL_DAYS = [1, 1, 2, 4, 8, 16]`. A level
 drop resets `dueAt = now + 1 day`. The due queue is all skills with `dueAt <= now + 1 day`,
-sorted by `dueAt`.
+sorted by `dueAt`, except level-0 skills (never taught, so nothing to review). A mixed review
+passes the ids it drilled, so held levels there also count as tested.
 
 **web**
 
