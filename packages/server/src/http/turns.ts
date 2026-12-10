@@ -66,7 +66,11 @@ export class TurnRunner {
       unlock();
       return "unknown session";
     }
-    void this.run(sessionId, meta.kind, text, controller.signal).finally(unlock);
+    void this.run(sessionId, meta.kind, text, controller.signal).then((ending) => {
+      // Free the session before clients hear the turn ended, so they can answer at once.
+      unlock();
+      for (const event of ending) this.broadcast(sessionId, event);
+    });
     return null;
   }
 
@@ -82,13 +86,18 @@ export class TurnRunner {
     await Promise.all(turns.map((t) => t.done));
   }
 
+  /**
+   * Runs the turn; returns its ending events (`turn-end` / `error`), already persisted but
+   * not yet broadcast, because the harness may still be shutting the CLI down.
+   */
   private async run(id: string, kind: Kind, text: string, signal: AbortSignal) {
     const { store, harness, now, log } = this.opts;
+    const ending: TutorEvent[] = [];
     try {
       const at = now().toISOString();
       const [isFirst] = await Promise.all([
         this.isFirstTurn(id),
-        this.emit(id, kind, { type: "user-answer", text, at }),
+        this.emit(id, kind, { type: "user-answer", text, at }, ending),
         store.updateMeta(id, { lastActiveAt: at }),
       ]);
 
@@ -99,14 +108,15 @@ export class TurnRunner {
         isFirst,
         signal,
       });
-      for await (const event of events) await this.emit(id, kind, event);
+      for await (const event of events) await this.emit(id, kind, event, ending);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       log(`turn ${id} failed: ${message}`);
-      await this.emit(id, kind, { type: "error", message }).catch((e: unknown) =>
+      await this.emit(id, kind, { type: "error", message }, ending).catch((e: unknown) =>
         log(`turn ${id}: could not record the error: ${String(e)}`),
       );
     }
+    return ending;
   }
 
   private async isFirstTurn(id: string): Promise<boolean> {
@@ -114,14 +124,22 @@ export class TurnRunner {
     return !(await this.opts.store.readEvents(id)).some(isTutorOutput);
   }
 
-  /** Persist first, so a client that sees `turn-end` can reload a complete history. */
-  private async emit(id: string, kind: Kind, event: TutorEvent) {
+  /**
+   * Persists the event, then broadcasts it, so a client that sees `turn-end` can reload a
+   * complete history. Ending events are collected into `ending` instead of broadcast.
+   */
+  private async emit(id: string, kind: Kind, event: TutorEvent, ending: TutorEvent[]) {
     if (event.type !== "text-delta") {
       if (isTutorOutput(event)) this.started.add(id);
       await this.opts.store.appendEvent(id, event);
       if (event.type === "skill-map") await this.applyMap(id, kind, event.map);
     }
-    this.opts.broadcast({ type: "event", sessionId: id, event });
+    if (event.type === "turn-end" || event.type === "error") ending.push(event);
+    else this.broadcast(id, event);
+  }
+
+  private broadcast(sessionId: string, event: TutorEvent) {
+    this.opts.broadcast({ type: "event", sessionId, event });
   }
 
   private async applyMap(id: string, kind: Kind, map: SkillMap) {

@@ -13,7 +13,7 @@ import type {
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type WebSocket from "ws";
-import { FakeHarness } from "../harness/index.js";
+import { FakeHarness, type HarnessAdapter } from "../harness/index.js";
 import { Store } from "../store/store.js";
 import { buildApp } from "./app.js";
 
@@ -240,6 +240,27 @@ describe("turn pipeline over ws", () => {
     client.send({ type: "answer", sessionId: meta.id, text: "again" });
     await client.waitFor(isEvent(meta.id, "turn-end"));
     expect(harness.calls).toHaveLength(2);
+  });
+
+  it("accepts the next answer as soon as turn-end arrives, even while the process exits", async () => {
+    await app.close();
+    store = new Store(mkdtempSync(join(tmpdir(), "socrates-http-")), () => {});
+    const slowExit: HarnessAdapter = {
+      async *runTurn() {
+        yield { type: "turn-end" };
+        await new Promise((r) => setTimeout(r, 200)); // the CLI is still shutting down
+      },
+      health: async () => ({ ok: true }),
+    };
+    app = await buildApp({ store, harness: slowExit, logger: false });
+    const meta = await createSession();
+    const client = await connect();
+
+    client.send({ type: "answer", sessionId: meta.id, text: "first" });
+    await client.waitFor(isEvent(meta.id, "turn-end"));
+    client.send({ type: "answer", sessionId: meta.id, text: "second" });
+    await waitUntil(() => eventTypes(client.messages, meta.id).filter(isTurnEnd).length === 2);
+    expect(client.messages.some((m) => m.type === "rejected")).toBe(false);
   });
 
   it("emits an error event when the harness throws", async () => {
