@@ -1,6 +1,7 @@
 import { useRoute } from "./lib/router.js";
 import { Library } from "./views/Library.js";
 import { AppHeader } from "./parts/AppHeader.js";
+import { SessionPage } from "./views/SessionPage.js";
 
 export function App() {
   const route = useRoute();
@@ -8,12 +9,7 @@ export function App() {
     case "library":
       return <Library />;
     case "session":
-      return (
-        <>
-          <AppHeader />
-          <p class="page-message">Session {route.id}</p>
-        </>
-      );
+      return <SessionPage key={route.id} id={route.id} view={route.view} />;
     default:
       return (
         <>
