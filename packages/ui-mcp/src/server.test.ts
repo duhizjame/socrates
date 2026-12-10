@@ -78,4 +78,16 @@ describe("ui-mcp", () => {
     expect(result.isError).toBe(true);
     expect(textOf(result)).toMatch(/bytes/);
   });
+
+  it("invokes onToolCall with full validated payloads", async () => {
+    const calls: { name: string; input: unknown }[] = [];
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await createUiServer({ onToolCall: (name, input) => calls.push({ name, input }) }).connect(st);
+    const c = new Client({ name: "test-cb", version: "0.0.0" });
+    await c.connect(ct);
+    const html = `<p>${"x".repeat(1000)}</p>`;
+    await c.callTool({ name: "show_lesson", arguments: { title: "Long", html } });
+    await c.close();
+    expect(calls).toEqual([{ name: "show_lesson", input: { title: "Long", html } }]);
+  });
 });

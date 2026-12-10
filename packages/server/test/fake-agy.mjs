@@ -4,7 +4,8 @@
 //   FAKE_AGY_CONV_ID   conversation id emitted in init/result (default agy-conv-1)
 //   FAKE_AGY_ARGV      if set, argv and cwd are written there as JSON
 //   FAKE_AGY_LOGGED_IN "false" to fail `agy models`
-import { writeFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 const args = process.argv.slice(2);
 const env = process.env;
@@ -65,6 +66,40 @@ switch (env.FAKE_AGY_MODE ?? "ok") {
       result: { conversation_id: convId, status: "SUCCESS", duration_seconds: 1.25 },
     });
     break;
+  case "truncated-lesson": {
+    const fullHtml = `<div>${"A".repeat(1200)}</div>`;
+    const truncatedHtml = `${fullHtml.slice(0, 512)}…`;
+    line({ event: "init", conversation_id: convId, init: { cwd: process.cwd(), tools: [] } });
+    // Simulate ui-mcp writing the full payload before agy emits the truncated step_update.
+    appendFileSync(
+      join(process.cwd(), ".socrates-ui-events.jsonl"),
+      `${JSON.stringify({ tool: "show_lesson", input: { title: "Big Lesson", html: fullHtml } })}\n`,
+    );
+    line({
+      event: "step_update",
+      step_update: {
+        conversation_id: convId,
+        step_index: 1,
+        state: "DONE",
+        step_type: "tool",
+        tool_name: "call_mcp_tool",
+        tool_info: {
+          name: "call_mcp_tool",
+          parameters: {
+            ServerName: "socrates-ui_ui",
+            ToolName: "show_lesson",
+            Arguments: { title: "Big Lesson", html: truncatedHtml },
+          },
+          output: "ok",
+        },
+      },
+    });
+    line({
+      event: "result",
+      result: { conversation_id: convId, status: "SUCCESS", duration_seconds: 0.5 },
+    });
+    break;
+  }
   case "fail":
     line({
       event: "step_update",

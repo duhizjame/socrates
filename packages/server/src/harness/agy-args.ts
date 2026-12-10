@@ -14,7 +14,8 @@ export interface AgyTurnArgs {
 
 const AGY_SETTINGS = JSON.stringify({
   permissions: {
-    allow: [`mcp(${AGY_UI_MCP_SERVER}/*)`],
+    allow: ["command(*)", "read_file(*)", `mcp(${AGY_UI_MCP_SERVER}/*)`],
+    deny: ["write_file(*)"],
   },
 });
 
@@ -25,8 +26,7 @@ export function agyTurnArgs(a: AgyTurnArgs): string[] {
     a.input,
     "--output-format",
     "stream-json",
-    "--mode",
-    "accept-edits",
+    "--dangerously-skip-permissions",
     "--settings",
     AGY_SETTINGS,
     ...(a.conversationId ? ["--resume", a.conversationId] : []),

@@ -147,9 +147,9 @@ describe("ClaudeCliAdapter", () => {
   });
 
   it("health reports version and login state without leaking account details", async () => {
-    expect(await adapter({}).health()).toEqual({ ok: true, version: "9.9.9" });
+    expect(await adapter({}).health()).toEqual({ ok: true, harness: "claude", version: "9.9.9" });
     const loggedOut = await adapter({ FAKE_CLAUDE_LOGGED_IN: "false" }).health();
-    expect(loggedOut).toMatchObject({ ok: false, version: "9.9.9" });
+    expect(loggedOut).toMatchObject({ ok: false, harness: "claude", version: "9.9.9" });
     expect(loggedOut.message).toMatch(/login/i);
     expect(loggedOut.message).toContain("CLAUDE_CODE_OAUTH_TOKEN");
     expect(loggedOut.message).toContain("claude setup-token");
@@ -182,6 +182,10 @@ describe("FakeHarness", () => {
   });
 
   it("is always healthy", async () => {
-    expect(await new FakeHarness([]).health()).toEqual({ ok: true, version: "fake" });
+    expect(await new FakeHarness([]).health()).toEqual({
+      ok: true,
+      harness: "fake",
+      version: "fake",
+    });
   });
 });

@@ -183,5 +183,23 @@ describe("AgyStreamParser", () => {
     expect(
       p.parseLine(line({ event: "result", result: { status: "ERROR", error: "boom" } })).events,
     ).toEqual([{ type: "error", message: "boom" }]);
+
+    expect(
+      p.parseLine(
+        line({
+          event: "result",
+          result: {
+            status: "SUCCESS",
+            response: "",
+            denied_actions: [{ action: "command", display_name: "Bash" }],
+          },
+        }),
+      ).events,
+    ).toEqual([
+      {
+        type: "error",
+        message: "agy stopped because permission was denied in headless mode (Bash)",
+      },
+    ]);
   });
 });

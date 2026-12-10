@@ -31,6 +31,6 @@ export class FakeHarness implements HarnessAdapter {
   }
 
   async health(): Promise<Health> {
-    return { ok: true, version: "fake" };
+    return { ok: true, harness: "fake", version: "fake" };
   }
 }

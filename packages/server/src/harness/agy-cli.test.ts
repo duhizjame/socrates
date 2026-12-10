@@ -56,11 +56,18 @@ describe("AgyCliAdapter", () => {
     expect(existsSync(join(pluginDir, "mcp_config.json"))).toBe(true);
     expect(readFileSync(join(pluginDir, "rules", "AGENTS.md"), "utf8")).toContain("socrates-ui_ui");
 
-    // First turn has no --resume.
+    // First turn has no --resume, uses --dangerously-skip-permissions, allows Bash/Read/UI MCP, denies writes.
     const firstArgv = JSON.parse(readFileSync(argvFile, "utf8")) as { args: string[]; cwd: string };
     expect(firstArgv.args.slice(0, 2)).toEqual(["-p", "Teach me SQL"]);
     expect(firstArgv.args).toContain("--output-format");
+    expect(firstArgv.args).toContain("--dangerously-skip-permissions");
+    expect(firstArgv.args).not.toContain("--mode");
     expect(firstArgv.args).not.toContain("--resume");
+    const settings = JSON.parse(firstArgv.args[firstArgv.args.indexOf("--settings") + 1]!) as {
+      permissions: { allow: string[]; deny: string[] };
+    };
+    expect(settings.permissions.allow).toEqual(["command(*)", "read_file(*)", "mcp(socrates-ui_ui/*)"]);
+    expect(settings.permissions.deny).toEqual(["write_file(*)"]);
 
     // Second turn resumes the saved agy conversation id and forwards contextDir + model.
     const second = turn({
@@ -73,6 +80,15 @@ describe("AgyCliAdapter", () => {
     expect(secondArgv.args[secondArgv.args.indexOf("--resume") + 1]).toBe("agy-abc-123");
     expect(secondArgv.args[secondArgv.args.indexOf("--add-dir") + 1]).toBe("/tmp/ref-repo");
     expect(secondArgv.args[secondArgv.args.indexOf("--model") + 1]).toBe("gemini-4-neon-medium");
+  });
+
+  it("recovers full untruncated UI tool payloads from the ui-mcp event log", async () => {
+    const events = await collect(adapter({ FAKE_AGY_MODE: "truncated-lesson" }), turn());
+    const lesson = events.find((e) => e.type === "lesson");
+    expect(lesson).toEqual({
+      type: "lesson",
+      lesson: { title: "Big Lesson", html: `<div>${"A".repeat(1200)}</div>` },
+    });
   });
 
   it("reports non-zero exit, error results, silent exits, timeouts, and aborts", async () => {
@@ -103,10 +119,11 @@ describe("AgyCliAdapter", () => {
   });
 
   it("reports health for logged-in, logged-out, and missing binaries", async () => {
-    expect(await adapter({}).health()).toEqual({ ok: true, version: "1.5.28" });
+    expect(await adapter({}).health()).toEqual({ ok: true, harness: "agy", version: "1.5.28" });
 
     const loggedOut = await adapter({ FAKE_AGY_LOGGED_IN: "false" }).health();
     expect(loggedOut.ok).toBe(false);
+    expect(loggedOut.harness).toBe("agy");
     expect(loggedOut.version).toBe("1.5.28");
     expect(loggedOut.message).toMatch(/agy login/);
 
@@ -115,6 +132,10 @@ describe("AgyCliAdapter", () => {
       systemPromptPath: SYSTEM_PROMPT,
       timeoutMs: 1000,
     }).health();
-    expect(missing).toEqual({ ok: false, message: "agy CLI not found: /no/such/agy" });
+    expect(missing).toEqual({
+      ok: false,
+      harness: "agy",
+      message: "agy CLI not found: /no/such/agy",
+    });
   });
 });

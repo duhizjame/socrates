@@ -32,18 +32,25 @@ const TOOL_TEXT: Record<UiToolName, { description: string; result: string }> = {
   },
 };
 
+export interface UiServerOptions {
+  /** Called synchronously after Zod validation for each UI tool invocation. */
+  onToolCall?: (name: UiToolName, input: unknown) => void;
+}
+
 /**
- * Stateless MCP server whose tools only validate their input: the Socrates server reads
- * the tool calls from the CLI's stream-json output. Invalid input comes back to the
- * model as an error result (SDK validation) so it can fix the call in the same turn.
+ * Stateless MCP server whose tools validate their input and optionally mirror the full
+ * payload to an event log (used by harnesses whose stream output truncates tool args).
+ * Invalid input comes back to the model as an error result (SDK validation) so it can
+ * fix the call in the same turn.
  */
-export function createUiServer(): McpServer {
+export function createUiServer(opts: UiServerOptions = {}): McpServer {
   const server = new McpServer({ name: UI_MCP_SERVER_NAME, version: "0.1.0" });
   for (const name of Object.keys(UI_TOOLS) as UiToolName[]) {
     const { description, result } = TOOL_TEXT[name];
-    server.registerTool(name, { description, inputSchema: UI_TOOLS[name] }, () => ({
-      content: [{ type: "text" as const, text: result }],
-    }));
+    server.registerTool(name, { description, inputSchema: UI_TOOLS[name] }, (input: unknown) => {
+      opts.onToolCall?.(name, input);
+      return { content: [{ type: "text" as const, text: result }] };
+    });
   }
   return server;
 }

@@ -92,7 +92,7 @@ const eventTypes = (messages: ServerMessage[], sessionId: string) =>
 describe("REST routes", () => {
   it("reports harness health", async () => {
     const res = await app.inject("/api/health");
-    expect(res.json()).toEqual({ ok: true, version: "fake" });
+    expect(res.json()).toEqual({ ok: true, harness: "fake", version: "fake" });
   });
 
   it("creates, lists and loads a session", async () => {

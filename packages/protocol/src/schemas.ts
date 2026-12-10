@@ -167,6 +167,7 @@ export interface SessionDetail extends SessionSummary {
 
 export interface Health {
   ok: boolean;
+  harness?: string;
   version?: string;
   message?: string;
 }

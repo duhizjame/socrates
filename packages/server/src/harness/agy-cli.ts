@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -13,6 +14,7 @@ const run = promisify(execFile);
 const STDERR_TAIL_LINES = 20;
 const KILL_GRACE_MS = 5_000;
 const CONVERSATION_FILE = ".socrates-agy-conversation";
+const UI_EVENT_LOG_FILE = ".socrates-ui-events.jsonl";
 
 const AGY_PROTOCOL_PREAMBLE = `<!-- Socrates Antigravity adapter note -->
 In Antigravity, the Socrates UI tools (\`update_skill_map\`, \`show_lesson\`, \`ask_question\`)
@@ -44,7 +46,9 @@ export class AgyCliAdapter implements HarnessAdapter {
   }
 
   async *runTurn(turn: TurnOptions): AsyncGenerator<TutorEvent> {
-    await this.stagePlugin(turn.cwd);
+    const eventLogPath = join(turn.cwd, UI_EVENT_LOG_FILE);
+    await this.stagePlugin(turn.cwd, eventLogPath);
+    await writeFile(eventLogPath, "");
     const conversationId = turn.isFirst ? undefined : await readConversationId(turn.cwd);
 
     const child = spawn(
@@ -85,7 +89,8 @@ export class AgyCliAdapter implements HarnessAdapter {
     if (turn.signal.aborted) onAbort();
     const timer = setTimeout(() => stop("timeout"), this.opts.timeoutMs);
 
-    const parser = new AgyStreamParser(this.log);
+    const eventLog = new UiEventLogReader(eventLogPath);
+    const parser = new AgyStreamParser(this.log, (name, fallback) => eventLog.take(name) ?? fallback);
     let savedConversationId = conversationId;
     let terminal: "turn-end" | "error" | undefined;
     try {
@@ -131,31 +136,39 @@ export class AgyCliAdapter implements HarnessAdapter {
     ]);
     if (versionRun.status === "rejected") {
       const e = versionRun.reason as NodeJS.ErrnoException;
-      return { ok: false, message: this.notFound(e) ?? `agy --version failed: ${e.message}` };
+      return {
+        ok: false,
+        harness: "agy",
+        message: this.notFound(e) ?? `agy --version failed: ${e.message}`,
+      };
     }
     const version = versionRun.value.stdout.trim().split(/\s+/)[0];
     if (modelsRun.status === "rejected") {
       return {
         ok: false,
+        harness: "agy",
         version,
         message: "The agy CLI is not logged in. Run `agy login` on the host and restart.",
       };
     }
-    return { ok: true, version };
+    return { ok: true, harness: "agy", version };
   }
 
   /**
    * Stages the local Antigravity workspace plugin (`<cwd>/.agents/plugins/socrates-ui/`)
    * exposing `ui-mcp` and the Socrates UI protocol rules.
    */
-  private async stagePlugin(cwd: string): Promise<void> {
+  private async stagePlugin(cwd: string, eventLogPath: string): Promise<void> {
     const pluginDir = join(cwd, ".agents", "plugins", AGY_UI_PLUGIN_NAME);
     const rulesDir = join(pluginDir, "rules");
     await mkdir(rulesDir, { recursive: true });
     const protocol = await readFile(this.opts.systemPromptPath, "utf8");
     await Promise.all([
       writeFile(join(pluginDir, "plugin.json"), JSON.stringify({ name: AGY_UI_PLUGIN_NAME }, null, 2)),
-      writeFile(join(pluginDir, "mcp_config.json"), JSON.stringify(uiMcpConfig(), null, 2)),
+      writeFile(
+        join(pluginDir, "mcp_config.json"),
+        JSON.stringify(uiMcpConfig({ eventLogPath }), null, 2),
+      ),
       writeFile(join(rulesDir, "AGENTS.md"), AGY_PROTOCOL_PREAMBLE + protocol),
     ]);
   }
@@ -176,4 +189,47 @@ async function readConversationId(cwd: string): Promise<string | undefined> {
 
 async function writeConversationId(cwd: string, id: string): Promise<void> {
   await writeFile(join(cwd, CONVERSATION_FILE), `${id}\n`);
+}
+
+/**
+ * Reads full, untruncated UI tool payloads appended by `ui-mcp --event-log`.
+ * `agy -p --output-format stream-json` truncates `tool_info.parameters` strings at 512 chars,
+ * which cuts off HTML lessons and long prompts unless recovered from the MCP event log.
+ */
+class UiEventLogReader {
+  private linesRead = 0;
+  private readonly pending: { tool: string; input: unknown }[] = [];
+
+  constructor(private readonly path: string) {}
+
+  take(tool: string): unknown | undefined {
+    this.refresh();
+    const idx = this.pending.findIndex((e) => e.tool === tool);
+    if (idx === -1) return undefined;
+    return this.pending.splice(idx, 1)[0]!.input;
+  }
+
+  private refresh(): void {
+    let raw: string;
+    try {
+      raw = readFileSync(this.path, "utf8");
+    } catch {
+      return;
+    }
+    const lines = raw.split("\n");
+    // Only consume complete newline-terminated lines.
+    const complete = lines.length - 1;
+    while (this.linesRead < complete) {
+      const line = lines[this.linesRead++]!;
+      if (!line.trim()) continue;
+      try {
+        const entry = JSON.parse(line) as { tool?: unknown; input?: unknown };
+        if (typeof entry.tool === "string") {
+          this.pending.push({ tool: entry.tool, input: entry.input });
+        }
+      } catch {
+        /* ignore malformed line */
+      }
+    }
+  }
 }

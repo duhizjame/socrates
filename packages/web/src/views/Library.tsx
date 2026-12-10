@@ -206,9 +206,12 @@ export function Library() {
       </AppHeader>
       {health && !health.ok && (
         <div class="banner" role="alert">
-          {health.message?.includes("agy") ? "The agy CLI is not ready" : "The claude CLI is not ready"}
+          {health.harness === "agy" || health.message?.includes("agy")
+            ? "The agy CLI is not ready"
+            : "The claude CLI is not ready"}
           {health.message ? `: ${health.message.replace(/\.?$/, ".")}` : "."}
           {!health.message?.includes("CLAUDE_CODE_OAUTH_TOKEN") &&
+            health.harness !== "agy" &&
             !health.message?.includes("agy") && (
               <>
                 {" "}

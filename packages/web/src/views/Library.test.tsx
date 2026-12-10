@@ -162,4 +162,11 @@ describe("Library", () => {
     expect(banner.textContent).toContain("claude setup-token");
     expect(banner.textContent).toContain(".env");
   });
+
+  it("displays the active harness name in the status badge", async () => {
+    setup({
+      health: vi.fn().mockResolvedValue({ ok: true, harness: "agy", version: "1.5.28" }),
+    });
+    expect(await screen.findByText("agy 1.5.28 · local CLI")).toBeTruthy();
+  });
 });

@@ -40,12 +40,18 @@ interface AgyStepUpdate {
   tool_info?: AgyToolInfo;
 }
 
+interface AgyDeniedAction {
+  action?: string;
+  display_name?: string;
+}
+
 interface AgyResult {
   conversation_id?: string;
   status?: string;
   response?: string;
   duration_seconds?: number;
   error?: string;
+  denied_actions?: AgyDeniedAction[];
 }
 
 interface AgyRecord {
@@ -80,7 +86,10 @@ const hasVisibleText = (text: string): boolean =>
 export class AgyStreamParser {
   private readonly pendingText = new Map<number, string>();
 
-  constructor(private readonly log: Log = console.warn) {}
+  constructor(
+    private readonly log: Log = console.warn,
+    private readonly resolveUiToolInput?: (name: UiToolName, fallback: unknown) => unknown,
+  ) {}
 
   parseLine(line: string): AgyParseOutput {
     if (!line.trim()) return { events: [] };
@@ -144,7 +153,10 @@ export class AgyStreamParser {
         const serverName = typeof params.ServerName === "string" ? params.ServerName : "";
         const mcpTool = typeof params.ToolName === "string" ? params.ToolName : "";
         if (serverName === AGY_UI_SERVER && isUiToolName(mcpTool)) {
-          return this.uiToolEvent(mcpTool, params.Arguments);
+          const input = this.resolveUiToolInput
+            ? this.resolveUiToolInput(mcpTool, params.Arguments)
+            : params.Arguments;
+          return this.uiToolEvent(mcpTool, input);
         }
         return [
           {
@@ -176,6 +188,18 @@ export class AgyStreamParser {
         {
           type: "error",
           message: res.error ?? `agy finished with status ${res.status}`,
+        },
+      ];
+    }
+    if (res.denied_actions?.length && !hasVisibleText(res.response ?? "")) {
+      const names = res.denied_actions
+        .map((a) => a.display_name ?? a.action)
+        .filter(Boolean)
+        .join(", ");
+      return [
+        {
+          type: "error",
+          message: `agy stopped because permission was denied in headless mode (${names || "unknown"})`,
         },
       ];
     }

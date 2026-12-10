@@ -52,7 +52,11 @@ describe("createServer", () => {
       },
     );
     try {
-      expect((await app.inject("/api/health")).json()).toEqual({ ok: true, version: "fake" });
+      expect((await app.inject("/api/health")).json()).toEqual({
+        ok: true,
+        harness: "fake",
+        version: "fake",
+      });
     } finally {
       await app.close();
     }
