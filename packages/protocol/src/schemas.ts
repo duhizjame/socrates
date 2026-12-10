@@ -165,3 +165,16 @@ export interface Health {
   version?: string;
   message?: string;
 }
+
+// ---- UI tools (ui-mcp registers them; the stream parser re-validates their input) ----
+
+/** Name of the MCP server in ui-mcp.json; the CLI prefixes tool names with `mcp__<server>__`. */
+export const UI_MCP_SERVER_NAME = "ui";
+export const UI_TOOL_PREFIX = `mcp__${UI_MCP_SERVER_NAME}__`;
+
+export const UI_TOOLS = {
+  update_skill_map: SkillMap,
+  show_lesson: Lesson,
+  ask_question: Question,
+} as const;
+export type UiToolName = keyof typeof UI_TOOLS;

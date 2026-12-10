@@ -1,0 +1,81 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { UI_TOOLS } from "@socrates/protocol";
+import { createUiServer } from "./index.js";
+
+let client: Client;
+
+beforeEach(async () => {
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await createUiServer().connect(serverTransport);
+  client = new Client({ name: "test", version: "0.0.0" });
+  await client.connect(clientTransport);
+});
+
+afterEach(async () => {
+  await client.close();
+});
+
+function textOf(result: Awaited<ReturnType<Client["callTool"]>>): string {
+  const content = result.content as { type: string; text?: string }[];
+  return content.map((c) => c.text ?? "").join("");
+}
+
+const map = {
+  topic: "SQL window functions",
+  target: 4,
+  skills: [{ id: "partition", name: "PARTITION BY", level: 2, focus: true }],
+};
+
+describe("ui-mcp", () => {
+  it("lists the three UI tools with input schemas", async () => {
+    const { tools } = await client.listTools();
+    expect(tools.map((t) => t.name).sort()).toEqual(Object.keys(UI_TOOLS).sort());
+    const ask = tools.find((t) => t.name === "ask_question");
+    expect(ask?.inputSchema.properties).toHaveProperty("prompt");
+    expect(ask?.description).toMatch(/end your message/i);
+  });
+
+  it("returns ok for a valid update_skill_map", async () => {
+    const result = await client.callTool({ name: "update_skill_map", arguments: map });
+    expect(result.isError).toBeFalsy();
+    expect(textOf(result)).toBe("ok");
+  });
+
+  it("returns ok for a valid show_lesson", async () => {
+    const result = await client.callTool({
+      name: "show_lesson",
+      arguments: { title: "Frames", html: "<p>hi</p>" },
+    });
+    expect(result.isError).toBeFalsy();
+    expect(textOf(result)).toBe("ok");
+  });
+
+  it("tells the model to stop after ask_question", async () => {
+    const result = await client.callTool({
+      name: "ask_question",
+      arguments: { id: "q1", kind: "predict", prompt: "What does this return?" },
+    });
+    expect(result.isError).toBeFalsy();
+    expect(textOf(result)).toBe("ok — now end your message and wait");
+  });
+
+  it("returns the validation error as tool text for invalid input", async () => {
+    const result = await client.callTool({
+      name: "update_skill_map",
+      arguments: { ...map, skills: [{ id: "x", name: "X", level: 6 }] },
+    });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toMatch(/level/);
+  });
+
+  it("rejects an oversized lesson", async () => {
+    const result = await client.callTool({
+      name: "show_lesson",
+      arguments: { title: "Big", html: "a".repeat(200 * 1024 + 1) },
+    });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toMatch(/bytes/);
+  });
+});
