@@ -1,0 +1,155 @@
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.chip {
+  font-size: 13px;
+  padding: 8px 12px;
+  min-height: 36px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+}
+.chip:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.composer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.composer-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 14px;
+}
+.composer-alert-text {
+  flex-grow: 1;
+  min-width: 0;
+}
+.composer-alert details {
+  margin-top: 6px;
+  color: var(--ink);
+}
+.composer-alert pre {
+  margin: 6px 0 0;
+  font-size: 12px;
+  white-space: pre-wrap;
+  max-height: 200px;
+  overflow: auto;
+}
+
+.composer-box textarea {
+  border: 0;
+  outline: none;
+  resize: none;
+  font-size: 15px;
+  line-height: 1.5;
+  background: transparent;
+  color: var(--ink);
+}
+.composer-box textarea:disabled {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+/* chat: one bordered bar with a round send button */
+.composer-chat .composer-box {
+  display: flex;
+  gap: 10px;
+  align-items: flex-end;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  padding: 10px 10px 10px 16px;
+}
+.composer-chat .composer-box:focus-within {
+  border-color: var(--accent);
+}
+.composer-chat textarea {
+  flex-grow: 1;
+}
+.send-icon {
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  border-radius: var(--radius);
+  border: 0;
+  background: var(--accent);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* notebook: the active "Your turn" cell */
+.composer-notebook .composer-box {
+  border: 2px solid var(--accent);
+  border-radius: var(--radius-lg);
+  padding: 18px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: var(--surface);
+}
+.composer-notebook.is-running .composer-box {
+  border-color: var(--border-strong);
+}
+.composer-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.composer-notebook textarea {
+  font-size: 16px;
+  resize: vertical;
+}
+.composer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.composer-actions .spacer {
+  flex-grow: 1;
+}
+
+.composer-running {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.composer-running .btn {
+  margin-left: auto;
+}
+.thinking-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .thinking-dot {
+    animation: none;
+  }
+}
