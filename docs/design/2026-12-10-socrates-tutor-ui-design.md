@@ -126,11 +126,20 @@ interface HarnessAdapter {
 claude -p <input>
   (--session-id <id> | --resume <id>)
   --output-format stream-json --verbose --include-partial-messages
-  --mcp-config <path to ui-mcp.json>
+  --mcp-config <path to ui-mcp.json> --strict-mcp-config
   --append-system-prompt-file prompt/ui-protocol.md
-  --allowedTools "Bash Read Write Edit WebSearch WebFetch mcp__ui__*"
+  --tools Bash,Read,Write,Edit,WebSearch,WebFetch,Skill
+  --settings '{"disableAllHooks":true}'
+  --allowedTools "Bash Read Write Edit WebSearch WebFetch Skill mcp__ui__*"
   --permission-mode acceptEdits
 ```
+
+`--tools` keeps only the tutor's built-ins (plus `Skill` to load socratic-tutor); with
+the short tool list the UI tools load directly instead of behind `ToolSearch`.
+`--strict-mcp-config` ignores the user's other MCP servers. User-level settings must
+stay loaded (they carry the user's skills), so hooks are turned off with
+`--settings` instead of `--setting-sources`. `ui-mcp.json` is generated at startup
+(absolute paths; the CLI's cwd is the session work dir).
 
 with `cwd = /data/work/<id>`. `FakeHarness` replays a fixture file and is used by all
 server and UI tests.

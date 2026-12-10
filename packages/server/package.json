@@ -8,6 +8,14 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@socrates/protocol": "workspace:*"
+    "@socrates/protocol": "workspace:*",
+    "@socrates/ui-mcp": "workspace:*"
+  },
+  "exports": {
+    "./harness/claude-args": {
+      "source": "./src/harness/claude-args.ts",
+      "types": "./dist/harness/claude-args.d.ts",
+      "default": "./dist/harness/claude-args.js"
+    }
   }
 }

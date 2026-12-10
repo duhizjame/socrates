@@ -1,0 +1,45 @@
+import { UI_TOOL_PREFIX } from "@socrates/protocol";
+
+/** Built-in tools the tutor gets (spec §2), plus Skill to load socratic-tutor. */
+const BUILTIN_TOOLS = ["Bash", "Read", "Write", "Edit", "WebSearch", "WebFetch", "Skill"];
+
+/** Constant argv tail shared by every turn. */
+const FIXED_ARGS = [
+  "--output-format",
+  "stream-json",
+  "--verbose",
+  "--include-partial-messages",
+  "--strict-mcp-config",
+  "--tools",
+  BUILTIN_TOOLS.join(","),
+  // Keep user skills (socratic-tutor) but not the user's personal hooks.
+  "--settings",
+  JSON.stringify({ disableAllHooks: true }),
+  "--allowedTools",
+  [...BUILTIN_TOOLS, `${UI_TOOL_PREFIX}*`].join(" "),
+  "--permission-mode",
+  "acceptEdits",
+];
+
+export interface ClaudeTurnArgs {
+  input: string;
+  sessionId: string;
+  /** First turn creates the CLI session with this id; later turns resume it. */
+  isFirst: boolean;
+  mcpConfigPath: string;
+  systemPromptPath: string;
+}
+
+/** argv (without the executable) for one `claude -p` turn, as in spec §3. */
+export function claudeTurnArgs(a: ClaudeTurnArgs): string[] {
+  return [
+    "-p",
+    a.input,
+    ...(a.isFirst ? ["--session-id", a.sessionId] : ["--resume", a.sessionId]),
+    "--mcp-config",
+    a.mcpConfigPath,
+    "--append-system-prompt-file",
+    a.systemPromptPath,
+    ...FIXED_ARGS,
+  ];
+}

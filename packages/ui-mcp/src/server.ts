@@ -6,7 +6,8 @@ import {
   type UiToolName,
 } from "@socrates/protocol";
 
-export const ASK_QUESTION_RESULT = "ok — now end your message and wait";
+export const ASK_QUESTION_RESULT =
+  "ok — the learner now sees the question. End your turn with an empty reply: no more text.";
 
 const TOOL_TEXT: Record<UiToolName, { description: string; result: string }> = {
   update_skill_map: {

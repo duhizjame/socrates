@@ -2,7 +2,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { UI_TOOLS } from "@socrates/protocol";
-import { createUiServer } from "./index.js";
+import { ASK_QUESTION_RESULT, createUiServer } from "./index.js";
 
 let client: Client;
 
@@ -58,7 +58,7 @@ describe("ui-mcp", () => {
       arguments: { id: "q1", kind: "predict", prompt: "What does this return?" },
     });
     expect(result.isError).toBeFalsy();
-    expect(textOf(result)).toBe("ok — now end your message and wait");
+    expect(textOf(result)).toBe(ASK_QUESTION_RESULT);
   });
 
   it("returns the validation error as tool text for invalid input", async () => {
