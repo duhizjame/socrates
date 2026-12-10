@@ -116,10 +116,13 @@ describe("Library", () => {
     expect((run as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it("shows a banner when the CLI is not ready", async () => {
+  it("shows a banner with login and token-fallback guidance when the CLI is not ready", async () => {
     setup({ health: vi.fn().mockResolvedValue({ ok: false, message: "not logged in" }) });
     const banner = await screen.findByRole("alert");
     expect(banner.textContent).toContain("not logged in");
     expect(banner.textContent).toContain("claude /login");
+    expect(banner.textContent).toContain("CLAUDE_CODE_OAUTH_TOKEN");
+    expect(banner.textContent).toContain("claude setup-token");
+    expect(banner.textContent).toContain(".env");
   });
 });

@@ -139,6 +139,9 @@ describe("ClaudeCliAdapter", () => {
     const loggedOut = await adapter({ FAKE_CLAUDE_LOGGED_IN: "false" }).health();
     expect(loggedOut).toMatchObject({ ok: false, version: "9.9.9" });
     expect(loggedOut.message).toMatch(/login/i);
+    expect(loggedOut.message).toContain("CLAUDE_CODE_OAUTH_TOKEN");
+    expect(loggedOut.message).toContain("claude setup-token");
+    expect(loggedOut.message).toContain(".env");
     expect(JSON.stringify(loggedOut)).not.toContain("example.com");
   });
 });

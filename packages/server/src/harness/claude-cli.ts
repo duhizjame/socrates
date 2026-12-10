@@ -134,7 +134,7 @@ export class ClaudeCliAdapter implements HarnessAdapter {
           version,
           message:
             "The claude CLI is not logged in. Run `claude /login` on the host and restart, " +
-            "or set CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`) or ANTHROPIC_API_KEY.",
+            "or set CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`) or ANTHROPIC_API_KEY in `.env`.",
         };
   }
 

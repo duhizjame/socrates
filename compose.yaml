@@ -1,0 +1,13 @@
+services:
+  socrates:
+    build: .
+    ports:
+      - "127.0.0.1:4747:4747"
+    volumes:
+      - ~/.claude:/home/node/.claude
+      - ./data:/data
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      TURN_TIMEOUT_MS: ${TURN_TIMEOUT_MS:-300000}
