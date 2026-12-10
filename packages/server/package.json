@@ -8,8 +8,13 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@fastify/static": "^11.0.0",
+    "@fastify/websocket": "^11.3.8",
     "@socrates/protocol": "workspace:*",
-    "@socrates/ui-mcp": "workspace:*"
+    "@socrates/ui-mcp": "workspace:*",
+    "fastify": "^5.12.8",
+    "ws": "^8.23.1",
+    "zod": "^4.6.7"
   },
   "exports": {
     "./harness/claude-args": {
@@ -17,5 +22,8 @@
       "types": "./dist/harness/claude-args.d.ts",
       "default": "./dist/harness/claude-args.js"
     }
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.2"
   }
 }
