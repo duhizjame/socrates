@@ -7,6 +7,7 @@ import type {
 } from "@socrates/protocol";
 import type { HarnessAdapter } from "../harness/index.js";
 import { scheduleSkills } from "../review/schedule.js";
+import { writeBackReviewMap } from "../review/writeback.js";
 import type { Store } from "../store/store.js";
 
 export type Broadcast = (message: ServerMessage) => void;
@@ -142,13 +143,17 @@ export class TurnRunner {
     this.opts.broadcast({ type: "event", sessionId, event });
   }
 
+  /** Course maps reschedule the course; review maps write back to their source courses. */
   private async applyMap(id: string, kind: Kind, map: SkillMap) {
-    const { store, now } = this.opts;
+    const { store, now, log } = this.opts;
     await Promise.all([
       store.writeMap(id, map),
-      // Review sessions write levels back to their source courses instead (M4.2).
-      kind === "course" &&
-        store.updateReview((state) => ({ ...state, [id]: scheduleSkills(state[id], map, now()) })),
+      kind === "course"
+        ? store.updateReview((state) => ({
+            ...state,
+            [id]: scheduleSkills(state[id], map, now()),
+          }))
+        : writeBackReviewMap(store, map, now(), log),
     ]);
   }
 }

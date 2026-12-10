@@ -119,6 +119,21 @@ export class Store {
     return this.writeJson(join(this.sessionDir(id), "map.json"), map);
   }
 
+  /**
+   * Read-modify-write of map.json, serialised against other writes to it; resolves to the
+   * new map, or null (nothing written) when the session has no map.
+   */
+  updateMap(id: string, update: (map: SkillMap) => SkillMap): Promise<SkillMap | null> {
+    const path = join(this.sessionDir(id), "map.json");
+    return this.queued(path, async () => {
+      const map = await this.readJson(path, SkillMap);
+      if (!map) return null;
+      const next = update(map);
+      await writeAtomic(path, next);
+      return next;
+    });
+  }
+
   async readReview(): Promise<ReviewState> {
     return (await this.readJson(this.reviewPath, ReviewState)) ?? {};
   }

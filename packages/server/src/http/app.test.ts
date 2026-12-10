@@ -329,6 +329,39 @@ describe("POST /api/reviews", () => {
     expect((await store.readReview())[meta.id]).toBeUndefined();
   });
 
+  it("writes the review's level changes back to the source course", async () => {
+    const sql = await seedCourse("SQL", "2026-12-09T00:00:00.000Z");
+    await app.close();
+    const reviewTurn: HarnessAdapter = {
+      async *runTurn() {
+        yield {
+          type: "skill-map",
+          map: {
+            topic: "Mixed review",
+            target: 5,
+            skills: [{ id: `${sql.id}:basics`, name: "SQL basics", level: 3, focus: true }],
+          },
+        };
+        yield { type: "turn-end" };
+      },
+      health: async () => ({ ok: true }),
+    };
+    app = await buildApp({ store, harness: reviewTurn, now: () => clock, logger: false });
+    await app.ready();
+    const client = await connect();
+
+    const meta = (await app.inject({ method: "POST", url: "/api/reviews" })).json<SessionMeta>();
+    await client.waitFor(isEvent(meta.id, "turn-end"));
+
+    expect((await getSession(meta.id)).map?.skills[0]?.id).toBe(`${sql.id}:basics`);
+    expect((await store.readMap(sql.id))?.skills[0]).toMatchObject({ id: "basics", level: 3 });
+    expect((await store.readReview())[sql.id]?.basics).toEqual({
+      level: 3,
+      lastTestedAt: NOW.toISOString(),
+      dueAt: new Date(NOW.getTime() + 4 * 86_400_000).toISOString(),
+    });
+  });
+
   it("refuses with 409 when nothing is due", async () => {
     await seedCourse("Rust", "2026-12-30T00:00:00.000Z");
     const res = await app.inject({ method: "POST", url: "/api/reviews" });
