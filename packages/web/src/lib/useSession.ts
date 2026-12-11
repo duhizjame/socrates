@@ -36,11 +36,13 @@ interface State {
 }
 
 type Action =
-  | { type: "fetch" }
+  | { type: "fetch"; reconnected?: boolean }
   | { type: "loaded"; detail: SessionDetail }
   | { type: "load-failed"; missing: boolean; message: string }
   | { type: "message"; message: ServerMessage }
-  | { type: "sent" };
+  | { type: "sent" }
+  /** The pending answer was withdrawn, or the user gave up on it while offline. */
+  | { type: "unlock" };
 
 const initial: State = {
   status: "loading",
@@ -73,8 +75,15 @@ function lastLiveTextEnd(events: readonly StoredEvent[]): number {
 function reduce(state: State, action: Action): State {
   switch (action.type) {
     case "fetch":
-      // Keep the buffer: whichever GET lands last replays it against its own snapshot.
-      return { ...state, fetching: true, resync: false };
+      // Keep the buffer: whichever GET lands last replays it against its own snapshot. After
+      // a drop, an answer sent on the dead socket either reached the server (the snapshot
+      // shows it) or was lost: either way stop waiting for its confirmation.
+      return {
+        ...state,
+        fetching: true,
+        resync: false,
+        answerPending: action.reconnected ? false : state.answerPending,
+      };
     case "loaded":
       return onLoaded(state, action.detail);
     case "load-failed":
@@ -87,6 +96,8 @@ function reduce(state: State, action: Action): State {
       };
     case "sent":
       return { ...state, turnRunning: true, answerPending: true, rejected: null };
+    case "unlock":
+      return { ...state, turnRunning: false, answerPending: false, liveText: "", liveSeq: -1 };
     case "message":
       return onMessage(state, action.message);
   }
@@ -225,26 +236,32 @@ export function useSession(id: string): SessionHandle {
 
   // Only the latest GET counts: an older one resolving late would roll the history back.
   const latestLoad = useRef(0);
-  const load = useCallback(() => {
-    const request = ++latestLoad.current;
-    const current = () => request === latestLoad.current;
-    dispatch({ type: "fetch" });
-    api.getSession(id).then(
-      (detail) => current() && dispatch({ type: "loaded", detail }),
-      (err: unknown) =>
-        current() &&
-        dispatch({
-          type: "load-failed",
-          missing: hasStatus404(err),
-          message: err instanceof Error ? err.message : String(err),
-        }),
-    );
-  }, [api, id]);
+  const load = useCallback(
+    (reconnected = false) => {
+      const request = ++latestLoad.current;
+      const current = () => request === latestLoad.current;
+      dispatch({ type: "fetch", reconnected });
+      api.getSession(id).then(
+        (detail) => current() && dispatch({ type: "loaded", detail }),
+        (err: unknown) =>
+          current() &&
+          dispatch({
+            type: "load-failed",
+            missing: hasStatus404(err),
+            message: err instanceof Error ? err.message : String(err),
+          }),
+      );
+    },
+    [api, id],
+  );
 
   useEffect(() => {
-    const off = socket.subscribe((message) => {
-      if (message.sessionId === id) dispatch({ type: "message", message });
-    }, load);
+    const off = socket.subscribe(
+      (message) => {
+        if (message.sessionId === id) dispatch({ type: "message", message });
+      },
+      () => load(true),
+    );
     load();
     return off;
   }, [socket, id, load]);
@@ -262,7 +279,14 @@ export function useSession(id: string): SessionHandle {
     },
     [socket, id],
   );
-  const cancel = useCallback(() => socket.send({ type: "cancel", sessionId: id }), [socket, id]);
+  // An answer still queued offline is simply withdrawn. Offline, nothing can confirm the
+  // cancel, so unlock at once (the reload after reconnecting re-syncs `turnRunning`); the
+  // cancel itself still goes out once connected, in case the server is running the turn.
+  const cancel = useCallback(() => {
+    if (socket.unqueue(id)) return dispatch({ type: "unlock" });
+    if (socket.status() !== "open") dispatch({ type: "unlock" });
+    socket.send({ type: "cancel", sessionId: id });
+  }, [socket, id]);
   const retry = useCallback(() => {
     const text = lastAnswer(stateRef.current.events);
     if (text) send(text);

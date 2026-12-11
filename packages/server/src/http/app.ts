@@ -31,7 +31,13 @@ export interface AppOptions {
   allowedHosts?: readonly string[];
   /** Home directory for `~` expansion and the sensitive-path checks (default `os.homedir()`). */
   homeDir?: string;
+  /** How often ws clients are pinged; one that misses a pong by the next ping is dropped. */
+  heartbeatMs?: number;
 }
+
+const HEARTBEAT_MS = 30_000;
+/** How long shutdown waits for ws clients to finish the close handshake before cutting them. */
+const WS_CLOSE_GRACE_MS = 1_000;
 
 const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "[::1]"];
 const WILDCARD_HOSTS = new Set(["0.0.0.0", "[::]"]);
@@ -81,7 +87,26 @@ function rejectReason(
 export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   const { store, harness, now = () => new Date() } = opts;
   const app = Fastify({ logger: opts.logger ?? true });
-  await app.register(fastifyWebsocket);
+  await app.register(fastifyWebsocket, {
+    // Say goodbye (1001 "going away"), but never let a client that does not answer the close
+    // handshake hold shutdown up: cut it off after a short grace.
+    preClose(done) {
+      const server = this.websocketServer;
+      const pending = [...server.clients].map(
+        (socket) =>
+          new Promise<void>((resolve) => {
+            if (socket.readyState === WebSocket.CLOSED) return resolve();
+            const timer = setTimeout(() => socket.terminate(), WS_CLOSE_GRACE_MS);
+            socket.once("close", () => {
+              clearTimeout(timer);
+              resolve();
+            });
+            socket.close(1001, "server shutting down");
+          }),
+      );
+      void Promise.all(pending).then(() => server.close(() => done()));
+    },
+  });
 
   const allowedHosts = new Set(LOOPBACK_HOSTS);
   for (const host of opts.allowedHosts ?? []) {
@@ -100,6 +125,24 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   const send = (socket: WebSocket, data: string) => {
     if (socket.readyState === WebSocket.OPEN) socket.send(data);
   };
+  const reply = (socket: WebSocket, message: ServerMessage) =>
+    send(socket, JSON.stringify(message));
+
+  // Heartbeat: a client that has not answered the previous ping is gone (sleep, network
+  // drop) and is terminated, so broadcasts stop going to dead sockets.
+  const alive = new WeakSet<WebSocket>();
+  const heartbeat = setInterval(() => {
+    for (const socket of clients) {
+      if (!alive.has(socket)) {
+        socket.terminate();
+        continue;
+      }
+      alive.delete(socket);
+      socket.ping();
+    }
+  }, opts.heartbeatMs ?? HEARTBEAT_MS);
+  heartbeat.unref();
+  app.addHook("onClose", () => clearInterval(heartbeat));
   const turns = new TurnRunner({
     store,
     harness,
@@ -163,6 +206,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
 
   app.get("/api/ws", { websocket: true }, (socket) => {
     clients.add(socket);
+    alive.add(socket);
+    socket.on("pong", () => alive.add(socket));
     socket.on("close", () => clients.delete(socket));
     socket.on("message", async (data) => {
       let json: unknown;
@@ -173,16 +218,20 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       }
       const parsed = ClientMessage.safeParse(json);
       if (!parsed.success) {
-        app.log.warn(`ws: ignoring invalid client message: ${parsed.error.message}`);
+        // Answer it, so a client waiting on this message is not left hanging.
+        app.log.warn(`ws: rejecting invalid client message: ${parsed.error.message}`);
+        const sessionId = sessionIdOf(json);
+        reply(socket, {
+          type: "rejected",
+          ...(sessionId ? { sessionId } : {}),
+          reason: `invalid message: ${parsed.error.issues[0]?.message ?? "malformed"}`,
+        });
         return;
       }
       const msg = parsed.data;
       if (msg.type === "cancel") return turns.cancel(msg.sessionId);
       const reason = await turns.answer(msg.sessionId, msg.text);
-      if (reason) {
-        const rejected: ServerMessage = { type: "rejected", sessionId: msg.sessionId, reason };
-        send(socket, JSON.stringify(rejected));
-      }
+      if (reason) reply(socket, { type: "rejected", sessionId: msg.sessionId, reason });
     });
   });
 
@@ -196,6 +245,13 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   }
 
   return app;
+}
+
+/** The non-blank `sessionId` of a parsed but invalid client message, if it has one. */
+function sessionIdOf(json: unknown): string | undefined {
+  if (typeof json !== "object" || json === null || !("sessionId" in json)) return undefined;
+  const { sessionId } = json;
+  return typeof sessionId === "string" && sessionId.trim() ? sessionId : undefined;
 }
 
 /** Credential and system folders a contextDir may not be, be inside, or contain. */

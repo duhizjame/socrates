@@ -44,8 +44,18 @@ function mockSocket() {
   const listeners = new Set<(m: ServerMessage) => void>();
   const reconnects = new Set<() => void>();
   const sent: ClientMessage[] = [];
+  /** Answers the socket still holds (offline): `unqueue` can withdraw them. */
+  const queued: ClientMessage[] = [];
+  let offline = false;
   const socket: TutorSocket = {
-    send: (m) => void sent.push(m),
+    send: (m) => void (offline ? queued : sent).push(m),
+    unqueue(sessionId) {
+      const i = queued.findIndex((m) => m.type === "answer" && m.sessionId === sessionId);
+      if (i >= 0) queued.splice(i, 1);
+      return i >= 0;
+    },
+    status: () => (offline ? "offline" : "open"),
+    close() {},
     subscribe(listener, onReconnect) {
       listeners.add(listener);
       if (onReconnect) reconnects.add(onReconnect);
@@ -67,7 +77,8 @@ function mockSocket() {
   const reject = (reason: string) =>
     act(() => listeners.forEach((l) => l({ type: "rejected", sessionId: ID, reason })));
   const reconnect = () => act(() => reconnects.forEach((r) => r()));
-  return { socket, sent, emit, deliver, setSeq, reject, reconnect, listeners };
+  const goOffline = () => void (offline = true);
+  return { socket, sent, queued, goOffline, emit, deliver, setSeq, reject, reconnect, listeners };
 }
 
 function mockApi(...details: SessionDetail[]) {
@@ -182,6 +193,44 @@ describe("useSession", () => {
     emit({ type: "user-answer", text: "go", at: AT });
     act(() => current().cancel());
     expect(sent).toEqual([{ type: "cancel", sessionId: ID }]);
+  });
+
+  it("withdraws an answer still queued offline when cancelled, unlocking at once", async () => {
+    const { current, sent, queued, goOffline } = await setup();
+    goOffline();
+    act(() => current().send("my answer"));
+    expect(current().turnRunning).toBe(true);
+    act(() => current().cancel());
+    expect(queued).toEqual([]);
+    expect(sent).toEqual([]); // no cancel goes out for a turn that never started
+    expect(current().turnRunning).toBe(false);
+    expect(current().rejected).toBeNull();
+  });
+
+  it("unlocks on cancel when the answer went out but the socket has since dropped", async () => {
+    const { current, sent, queued, goOffline } = await setup();
+    act(() => current().send("my answer"));
+    goOffline();
+    act(() => current().cancel());
+    expect(current().turnRunning).toBe(false);
+    expect(sent).toEqual([{ type: "answer", sessionId: ID, text: "my answer" }]);
+    expect(queued).toEqual([{ type: "cancel", sessionId: ID }]); // goes out on reconnect
+  });
+
+  it("stops waiting for an answer lost with a dropped socket once reconnected", async () => {
+    const { current, reconnect, getSession } = await setup();
+    act(() => current().send("lost"));
+    reconnect();
+    await waitFor(() => expect(getSession).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(current().turnRunning).toBe(false));
+  });
+
+  it("unlocks when the socket fails the queued answer", async () => {
+    const { current, reject } = await setup();
+    act(() => current().send("my answer"));
+    reject("could not reach the server");
+    expect(current().turnRunning).toBe(false);
+    expect(current().rejected).toBe("could not reach the server");
   });
 
   it("retries the last answer after an error", async () => {

@@ -1,13 +1,22 @@
-import type {
-  ClientMessage,
-  CreateSessionRequest,
+import {
   DueItem,
   Health,
   ServerMessage,
   SessionDetail,
   SessionMeta,
   SessionSummary,
+  type ClientMessage,
+  type CreateSessionRequest,
 } from "@socrates/protocol";
+
+/** What `request` needs of a protocol (Zod) schema. */
+interface Schema<T> {
+  safeParse(
+    value: unknown,
+  ):
+    | { success: true; data: T }
+    | { success: false; error: { issues: readonly { path: PropertyKey[]; message: string }[] } };
+}
 
 export class ApiError extends Error {
   constructor(
@@ -19,9 +28,9 @@ export class ApiError extends Error {
   }
 }
 
-/** Typed client for the server's REST routes (spec §4). */
+/** Typed client for the server's REST routes (spec §4); responses are validated. */
 export function createApi(base = "", fetchImpl: typeof fetch = fetch.bind(globalThis)) {
-  async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  async function request<T>(path: string, schema: Schema<T>, init?: RequestInit): Promise<T> {
     const res = await fetchImpl(`${base}${path}`, init);
     const body: unknown = await res.json().catch(() => null);
     if (!res.ok) {
@@ -29,91 +38,173 @@ export function createApi(base = "", fetchImpl: typeof fetch = fetch.bind(global
         body && typeof body === "object" && "error" in body ? String(body.error) : res.statusText;
       throw new ApiError(message || `HTTP ${res.status}`, res.status);
     }
-    return body as T;
+    const parsed = schema.safeParse(body);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      const where = issue?.path.length ? ` at ${issue.path.map(String).join(".")}` : "";
+      throw new ApiError(`invalid response from server${where}: ${issue?.message}`, res.status);
+    }
+    return parsed.data;
   }
 
   return {
-    health: () => request<Health>("/api/health"),
-    listSessions: () => request<SessionSummary[]>("/api/sessions"),
-    getSession: (id: string) => request<SessionDetail>(`/api/sessions/${encodeURIComponent(id)}`),
+    health: () => request("/api/health", Health),
+    listSessions: () => request("/api/sessions", SessionSummary.array()),
+    getSession: (id: string) => request(`/api/sessions/${encodeURIComponent(id)}`, SessionDetail),
     createSession: (req: CreateSessionRequest) =>
-      request<SessionMeta>("/api/sessions", {
+      request("/api/sessions", SessionMeta, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(req),
       }),
-    dueReviews: () => request<DueItem[]>("/api/review/due"),
+    dueReviews: () => request("/api/review/due", DueItem.array()),
     /** Starts a mixed review of the due skills; the server sends its first input. */
-    startReview: () => request<SessionMeta>("/api/reviews", { method: "POST" }),
+    startReview: () => request("/api/reviews", SessionMeta, { method: "POST" }),
   };
 }
 export type Api = ReturnType<typeof createApi>;
 
+/**
+ * `idle`: never used · `connecting` · `open` · `offline`: dropped or unreachable, waiting
+ * to retry · `closed`: shut down by `close()` for good.
+ */
+export type SocketStatus = "idle" | "connecting" | "open" | "offline" | "closed";
+
+/** Why the socket gave up on an answer it could not deliver. */
+export const OFFLINE_REASON = "could not reach the server";
+
 /** The app's one WebSocket to `/api/ws`, shared by every view. */
 export interface TutorSocket {
-  send(message: ClientMessage): void;
   /**
-   * Receives every server message; `onReconnect` runs when the socket comes back after a
-   * drop (messages may have been missed meanwhile). Returns an unsubscribe function.
+   * Sends now, or queues until the connection opens (connecting first if need be). If that
+   * attempt fails, queued answers come back to subscribers as `rejected` with
+   * `OFFLINE_REASON`, so nobody waits forever on an answer that never left.
+   */
+  send(message: ClientMessage): void;
+  /** Withdraws the session's queued, not yet sent answer; false if there was none. */
+  unqueue(sessionId: string): boolean;
+  /**
+   * Receives every valid server message; `onReconnect` runs when the socket comes back after
+   * a drop (messages may have been missed meanwhile). Returns an unsubscribe function.
    */
   subscribe(listener: (message: ServerMessage) => void, onReconnect?: () => void): () => void;
+  status(): SocketStatus;
+  /** Closes the connection for good; later sends are rejected. */
+  close(): void;
 }
 
 export interface SocketOptions {
   WebSocketImpl?: typeof WebSocket;
-  reconnectMs?: number;
+  /** First reconnect delay; it doubles per failed attempt up to `maxDelayMs`. */
+  minDelayMs?: number;
+  maxDelayMs?: number;
+  /** Jitter source in [0, 1): each delay is 50–100% of the backoff (never below the min). */
+  random?: () => number;
 }
 
-/** Connects lazily on first subscribe, queues sends until open, reconnects after drops. */
+/**
+ * Connects lazily on first subscribe or send, queues sends until open, and reconnects
+ * after drops with exponential backoff and jitter.
+ */
 export function createSocket(url: string, opts: SocketOptions = {}): TutorSocket {
-  const { WebSocketImpl = WebSocket, reconnectMs = 1000 } = opts;
+  const {
+    WebSocketImpl = WebSocket,
+    minDelayMs = 1_000,
+    maxDelayMs = 15_000,
+    random = Math.random,
+  } = opts;
   const listeners = new Set<(m: ServerMessage) => void>();
   const reconnectListeners = new Set<() => void>();
-  const queue: string[] = [];
+  let queue: ClientMessage[] = [];
   let ws: WebSocket | null = null;
-  let started = false;
+  let status: SocketStatus = "idle";
   let everOpened = false;
+  /** Failed attempts since the connection was last open. */
+  let failures = 0;
+  let retry: ReturnType<typeof setTimeout> | null = null;
+
+  const deliver = (message: ServerMessage) => listeners.forEach((fn) => fn(message));
+
+  const failQueued = (reason: string) => {
+    const failed = queue;
+    queue = [];
+    for (const m of failed) {
+      if (m.type === "answer") deliver({ type: "rejected", sessionId: m.sessionId, reason });
+    }
+  };
+
+  const backoff = () => {
+    const base = Math.min(maxDelayMs, minDelayMs * 2 ** failures++);
+    return Math.max(minDelayMs, base * (0.5 + random() / 2));
+  };
 
   const connect = () => {
+    if (retry) clearTimeout(retry);
+    retry = null;
+    status = "connecting";
     const socket = new WebSocketImpl(url);
     ws = socket;
     socket.onopen = () => {
+      status = "open";
+      failures = 0;
       if (everOpened) reconnectListeners.forEach((fn) => fn());
       everOpened = true;
-      for (const data of queue.splice(0)) socket.send(data);
+      for (const m of queue.splice(0)) socket.send(JSON.stringify(m));
     };
     socket.onmessage = (e: MessageEvent) => {
-      let message: ServerMessage;
+      let json: unknown;
       try {
-        message = JSON.parse(String(e.data)) as ServerMessage;
+        json = JSON.parse(String(e.data));
       } catch {
         return;
       }
-      listeners.forEach((fn) => fn(message));
+      const parsed = ServerMessage.safeParse(json);
+      if (parsed.success) deliver(parsed.data);
+      else console.warn("socket: ignoring invalid server message", parsed.error.issues);
     };
     socket.onclose = () => {
+      if (ws !== socket) return;
       ws = null;
-      setTimeout(connect, reconnectMs);
+      if (status === "closed") return;
+      status = "offline";
+      failQueued(OFFLINE_REASON);
+      retry = setTimeout(connect, backoff());
     };
   };
 
   return {
     send(message) {
-      const data = JSON.stringify(message);
-      if (ws && ws.readyState === WebSocketImpl.OPEN) ws.send(data);
-      else queue.push(data);
+      if (status === "closed") {
+        queue.push(message);
+        return failQueued("the connection is closed");
+      }
+      if (ws && status === "open") return ws.send(JSON.stringify(message));
+      queue.push(message);
+      if (!ws) connect(); // idle, or waiting out a backoff: try now
+    },
+    unqueue(sessionId) {
+      const before = queue.length;
+      queue = queue.filter((m) => !(m.type === "answer" && m.sessionId === sessionId));
+      return queue.length < before;
     },
     subscribe(listener, onReconnect) {
-      if (!started) {
-        started = true;
-        connect();
-      }
+      if (status === "idle") connect();
       listeners.add(listener);
       if (onReconnect) reconnectListeners.add(onReconnect);
       return () => {
         listeners.delete(listener);
         if (onReconnect) reconnectListeners.delete(onReconnect);
       };
+    },
+    status: () => status,
+    close() {
+      status = "closed";
+      if (retry) clearTimeout(retry);
+      retry = null;
+      const socket = ws;
+      ws = null;
+      socket?.close();
+      failQueued("the connection is closed");
     },
   };
 }

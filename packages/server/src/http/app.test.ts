@@ -19,7 +19,7 @@ import type {
 } from "@socrates/protocol";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type WebSocket from "ws";
+import WebSocket from "ws";
 import { FakeHarness, type HarnessAdapter } from "../harness/index.js";
 import { Store } from "../store/store.js";
 import { buildApp } from "./app.js";
@@ -343,18 +343,22 @@ describe("turn pipeline over ws", () => {
     expect(harness.calls).toHaveLength(1);
   });
 
-  it("rejects answers for unknown sessions and ignores malformed messages", async () => {
+  it("rejects answers for unknown sessions and invalid client messages", async () => {
     const client = await connect();
-    client.ws.send("not json");
-    client.send({ type: "answer", text: "no session id" });
     const sessionId = "00000000-0000-4000-8000-000000000000";
+    client.ws.send("not json");
+    await client.waitFor((m) => m.type === "rejected");
+    client.send({ type: "answer", text: "no session id" });
+    client.send({ type: "answer", sessionId, text: "   " });
     client.send({ type: "answer", sessionId, text: "hi" });
-    expect(await client.waitFor((m) => m.type === "rejected")).toEqual({
-      type: "rejected",
-      sessionId,
-      reason: "unknown session",
-    });
-    expect(client.messages).toHaveLength(1);
+    await waitUntil(() => client.messages.length === 4);
+    expect(client.messages).toEqual([
+      { type: "rejected", reason: expect.stringMatching(/^invalid message/) },
+      { type: "rejected", reason: expect.stringMatching(/^invalid message/) },
+      { type: "rejected", sessionId, reason: expect.stringMatching(/^invalid message/) },
+      { type: "rejected", sessionId, reason: "unknown session" },
+    ]);
+    expect(harness.calls).toHaveLength(0);
   });
 
   it("cancels a running turn and releases the lock", async () => {
@@ -598,6 +602,41 @@ async function waitUntil(cond: () => boolean, timeoutMs = 5_000) {
     await new Promise((r) => setTimeout(r, 5));
   }
 }
+
+describe("ws connection hygiene", () => {
+  /** A real listening server and ws client, so shutdown waits on actual sockets. */
+  async function listen(heartbeatMs?: number) {
+    await app.close();
+    store = new Store(mkdtempSync(join(tmpdir(), "socrates-http-")), () => {});
+    app = await buildApp({ store, harness, logger: false, heartbeatMs });
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const { port } = app.server.address() as { port: number };
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/api/ws`);
+    await new Promise((resolve) => ws.once("open", resolve));
+    return ws;
+  }
+  /** Stops reading the client's socket: it answers neither pings nor the close handshake. */
+  const freeze = (ws: WebSocket) =>
+    (ws as unknown as { _socket: { pause(): void } })._socket.pause();
+
+  it("closes clients that never finish the close handshake without hanging shutdown", async () => {
+    const ws = await listen();
+    freeze(ws);
+    const started = Date.now();
+    await app.close();
+    expect(Date.now() - started).toBeLessThan(3_000);
+    ws.terminate();
+  });
+
+  it("pings clients and drops the ones that stop answering", async () => {
+    const ws = await listen(20);
+    await new Promise((resolve) => ws.once("ping", resolve)); // the client pongs back
+    expect(app.websocketServer.clients.size).toBe(1);
+    freeze(ws);
+    await waitUntil(() => app.websocketServer.clients.size === 0);
+    ws.terminate();
+  });
+});
 
 describe("static hosting", () => {
   it("serves the web build with index.html as the client-route fallback", async () => {

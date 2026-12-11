@@ -83,9 +83,9 @@ export const Question = z.object({
 });
 export type Question = z.infer<typeof Question>;
 
-export const TutorEvent = z.discriminatedUnion("type", [
+const textDelta = z.object({ type: z.literal("text-delta"), text: z.string() });
+const storedEventTypes = [
   z.object({ type: z.literal("user-answer"), text: z.string(), at: isoDate }),
-  z.object({ type: z.literal("text-delta"), text: z.string() }),
   z.object({ type: z.literal("text"), text: z.string() }),
   z.object({ type: z.literal("skill-map"), map: SkillMap }),
   z.object({ type: z.literal("lesson"), lesson: Lesson }),
@@ -97,10 +97,13 @@ export const TutorEvent = z.discriminatedUnion("type", [
     durationMs: z.number().optional(),
   }),
   z.object({ type: z.literal("error"), message: z.string(), detail: z.string().optional() }),
-]);
+] as const;
+
+export const TutorEvent = z.discriminatedUnion("type", [textDelta, ...storedEventTypes]);
 export type TutorEvent = z.infer<typeof TutorEvent>;
 /** Events persisted to events.jsonl: everything except live-only text deltas. */
-export type StoredEvent = Exclude<TutorEvent, { type: "text-delta" }>;
+export const StoredEvent = z.discriminatedUnion("type", storedEventTypes);
+export type StoredEvent = z.infer<typeof StoredEvent>;
 
 // ---- ws ----
 
@@ -125,7 +128,12 @@ export const ServerMessage = z.discriminatedUnion("type", [
     seq: Seq,
     event: TutorEvent,
   }),
-  z.object({ type: z.literal("rejected"), sessionId: nonEmpty, reason: z.string() }),
+  z.object({
+    type: z.literal("rejected"),
+    /** Absent when the refused message named no valid session. */
+    sessionId: nonEmpty.optional(),
+    reason: z.string(),
+  }),
 ]);
 export type ServerMessage = z.infer<typeof ServerMessage>;
 
@@ -161,32 +169,38 @@ export type ReviewEntry = z.infer<typeof ReviewEntry>;
 export const ReviewState = z.record(z.string(), z.record(z.string(), ReviewEntry));
 export type ReviewState = z.infer<typeof ReviewState>;
 
-export interface DueItem extends Pick<ReviewEntry, "level" | "dueAt"> {
-  sessionId: string;
-  topic: string;
-  skillId: string;
-  skillName: string;
-}
+export const DueItem = z.object({
+  ...ReviewEntry.pick({ level: true, dueAt: true }).shape,
+  sessionId: z.string(),
+  topic: z.string(),
+  skillId: z.string(),
+  skillName: z.string(),
+});
+export type DueItem = z.infer<typeof DueItem>;
 
-export interface SessionSummary {
-  meta: SessionMeta;
-  map: SkillMap | null;
-}
+export const SessionSummary = z.object({
+  meta: SessionMeta,
+  map: SkillMap.nullable(),
+});
+export type SessionSummary = z.infer<typeof SessionSummary>;
 
-export interface SessionDetail extends SessionSummary {
-  events: StoredEvent[];
+export const SessionDetail = z.object({
+  ...SessionSummary.shape,
+  events: z.array(StoredEvent),
   /** Seq of the next stored event (= `events.length`); live events from it on are new. */
-  nextSeq: number;
+  nextSeq: Seq,
   /** Whether a turn was running when `events` was read (one consistent snapshot). */
-  turnRunning: boolean;
-}
+  turnRunning: z.boolean(),
+});
+export type SessionDetail = z.infer<typeof SessionDetail>;
 
-export interface Health {
-  ok: boolean;
-  harness?: string;
-  version?: string;
-  message?: string;
-}
+export const Health = z.object({
+  ok: z.boolean(),
+  harness: z.string().optional(),
+  version: z.string().optional(),
+  message: z.string().optional(),
+});
+export type Health = z.infer<typeof Health>;
 
 // ---- UI tools (ui-mcp registers them; the stream parser re-validates their input) ----
 

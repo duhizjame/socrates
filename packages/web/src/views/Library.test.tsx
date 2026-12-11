@@ -28,7 +28,13 @@ const course: SessionSummary = {
 
 function setup(over: Partial<Api> = {}) {
   const sent: ClientMessage[] = [];
-  const socket: TutorSocket = { send: (m) => void sent.push(m), subscribe: () => () => {} };
+  const socket: TutorSocket = {
+    send: (m) => void sent.push(m),
+    unqueue: () => false,
+    subscribe: () => () => {},
+    status: () => "open",
+    close() {},
+  };
   const api = {
     health: vi.fn().mockResolvedValue({ ok: true, version: "2.0.0" }),
     listSessions: vi.fn().mockResolvedValue([course]),
