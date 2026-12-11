@@ -3,7 +3,7 @@
 - **Date:** 2026-12-11
 - **Baseline spec:** [2026-12-10-socrates-tutor-ui-design.md](./2026-12-10-socrates-tutor-ui-design.md)
 - **Baseline plan:** [2026-12-10-socrates-tutor-ui-plan.md](./2026-12-10-socrates-tutor-ui-plan.md)
-- **Status:** Draft — awaiting review before implementation
+- **Status:** Implemented (2026-12-11) — commits `1e2aaa4`..`7c85d58` on `impl/v1`
 
 ## 1. Context & goals
 
