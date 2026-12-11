@@ -160,6 +160,49 @@ describe("ClaudeCliAdapter", () => {
     expect(events.at(-1)).toEqual({ type: "error", message: "cancelled" });
   });
 
+  describe("a CLI that spawned a background process and hangs", () => {
+    const alive = (pid: number) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const setup = () => {
+      const pidFile = join(mkdtempSync(join(tmpdir(), "socrates-pid-")), "child.pid");
+      const env = { FAKE_CLAUDE_MODE: "hang-with-child", FAKE_CLAUDE_CHILD_PID: pidFile };
+      const childPid = () => Number(readFileSync(pidFile, "utf8"));
+      return { env, childPid };
+    };
+    const gone = async (pid: number) => {
+      for (let i = 0; i < 100 && alive(pid); i++) await new Promise((r) => setTimeout(r, 20));
+      return !alive(pid);
+    };
+
+    it("terminates the CLI and its child on timeout", async () => {
+      const { env, childPid } = setup();
+      const events = await collect(adapter(env, 500), turn());
+      expect(events.at(-1)).toMatchObject({
+        type: "error",
+        message: expect.stringMatching(/timed out/),
+      });
+      expect(await gone(childPid())).toBe(true);
+    });
+
+    it("terminates the CLI and its child on cancel", async () => {
+      const { env, childPid } = setup();
+      const controller = new AbortController();
+      const events: TutorEvent[] = [];
+      for await (const e of adapter(env).runTurn(turn({ signal: controller.signal }))) {
+        events.push(e);
+        if (e.type === "text-delta") controller.abort();
+      }
+      expect(events.at(-1)).toEqual({ type: "error", message: "cancelled" });
+      expect(await gone(childPid())).toBe(true);
+    });
+  });
+
   it("reports a missing executable", async () => {
     const h = new ClaudeCliAdapter({
       bin: "/nonexistent/claude",

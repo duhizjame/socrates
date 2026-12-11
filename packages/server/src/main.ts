@@ -4,10 +4,18 @@ import { createServer } from "./server.js";
 const config = loadConfig(process.env);
 const app = await createServer(config);
 
+// Close cleanly: running turns stop (their CLI process groups killed) without being
+// recorded as cancelled. A second signal falls through to the default handler and exits.
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => {
     app.log.info(`${signal}: shutting down`);
-    void app.close().then(() => process.exit(0));
+    app.close().then(
+      () => process.exit(0),
+      (err: unknown) => {
+        app.log.error({ err }, "shutdown failed");
+        process.exit(1);
+      },
+    );
   });
 }
 

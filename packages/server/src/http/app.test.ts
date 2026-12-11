@@ -383,6 +383,24 @@ describe("turn pipeline over ws", () => {
     expect(harness.calls).toHaveLength(2);
   });
 
+  it("stops a running turn on shutdown without recording it as a learner cancel", async () => {
+    await app.close();
+    await start(["diagnostic-first-turn"], 50); // long enough to outlast the ws close grace
+    const meta = await createSession();
+    const client = await connect();
+    client.send({ type: "answer", sessionId: meta.id, text: "first" });
+    await client.waitFor(isEvent(meta.id, "tool-activity"));
+    await app.close();
+
+    const events = await store.readEvents(meta.id);
+    expect(events.some((e) => e.type === "error")).toBe(false);
+    expect(events.some((e) => e.type === "turn-end")).toBe(false);
+    // The interrupted conversation still counts as started for the next run.
+    expect((await store.getMeta(meta.id))?.cliStarted).toBe(true);
+    // afterEach closes again: give it a fresh app.
+    await start([]);
+  });
+
   it("accepts the next answer as soon as turn-end arrives, even while the process exits", async () => {
     await app.close();
     store = new Store(mkdtempSync(join(tmpdir(), "socrates-http-")), () => {});

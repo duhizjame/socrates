@@ -41,6 +41,12 @@ interface Turn {
   end?: TutorEvent;
 }
 
+/** Abort reason of turns stopped because the server is shutting down. */
+const SHUTDOWN = new Error("server shutting down");
+
+/** The `cancelled` error an adapter ends an aborted turn with. */
+const isCancelled = (e: TutorEvent) => e.type === "error" && e.message === "cancelled";
+
 /** Recorded when a turn ends without anything the learner can read or answer. */
 const EMPTY_TURN: TutorEvent = {
   type: "error",
@@ -69,7 +75,7 @@ function historyStartedConversation(events: readonly StoredEvent[]): boolean {
   let output = false;
   for (const e of events) {
     if (e.type === "turn-end") return true;
-    if (e.type === "error" && output && e.message === "cancelled") return true;
+    if (output && isCancelled(e)) return true;
     output = e.type !== "user-answer" && e.type !== "error";
   }
   return output; // the last turn was cut off (crash, shutdown) after tutor output
@@ -124,10 +130,14 @@ export class TurnRunner {
     this.running.get(sessionId)?.controller.abort();
   }
 
-  /** Aborts every running turn and waits for them to finish. */
+  /**
+   * Aborts every running turn and waits for them to finish. Unlike `cancel`, the learner
+   * did not stop these turns, so they end without a `cancelled` error: the history shows
+   * an interrupted turn, which the next answer simply continues.
+   */
   async close(): Promise<void> {
     const turns = [...this.running.values()];
-    for (const t of turns) t.controller.abort();
+    for (const t of turns) t.controller.abort(SHUTDOWN);
     await Promise.all(turns.map((t) => t.done));
   }
 
@@ -164,7 +174,10 @@ export class TurnRunner {
         isFirst,
         signal,
       });
-      for await (const event of events) await this.handle(turn, event);
+      for await (const event of events) {
+        if (signal.reason === SHUTDOWN && isCancelled(event)) continue;
+        await this.handle(turn, event);
+      }
       const replied = turn.output.has("text") || turn.output.has("question");
       if (turn.end?.type === "turn-end" && !replied) await this.emit(turn, EMPTY_TURN);
     } catch (err) {

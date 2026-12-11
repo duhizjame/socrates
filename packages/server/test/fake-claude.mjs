@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 // Stand-in for the `claude` CLI in adapter tests. Behaviour comes from env vars:
-//   FAKE_CLAUDE_MODE     ok | fail | hang | error-result | silent   (default ok)
+//   FAKE_CLAUDE_MODE     ok | fail | hang | hang-with-child | error-result | silent
+//                        (default ok)
+//   FAKE_CLAUDE_CHILD_PID  hang-with-child: where to write the background child's pid
 //   FAKE_CLAUDE_FIXTURE  stream-json file to print in "ok" mode
 //   FAKE_CLAUDE_ARGV     if set, argv and cwd are written there as JSON
 //   FAKE_CLAUDE_LOGGED_IN  "false" to report logged out
+import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 
 const args = process.argv.slice(2);
@@ -53,4 +56,16 @@ switch (env.FAKE_CLAUDE_MODE ?? "ok") {
     delta("thinking…");
     setInterval(() => {}, 1000);
     break;
+  case "hang-with-child": {
+    // A background process that ignores SIGTERM and holds the inherited stdout open.
+    const child = spawn(
+      process.execPath,
+      ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"],
+      { stdio: ["ignore", "inherit", "inherit"] },
+    );
+    writeFileSync(env.FAKE_CLAUDE_CHILD_PID, String(child.pid));
+    delta("thinking…");
+    setInterval(() => {}, 1000);
+    break;
+  }
 }

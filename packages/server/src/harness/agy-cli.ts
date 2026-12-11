@@ -1,19 +1,17 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { mkdir, open, readFile, rename, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
 import type { Health, TutorEvent } from "@socrates/protocol";
 import { uiMcpConfig } from "@socrates/ui-mcp/config";
 import { AgyStreamParser } from "../stream/parse-agy.js";
-import { CANCELLED, type HarnessAdapter, type TurnOptions, tutorDirFor } from "./adapter.js";
+import { type HarnessAdapter, type TurnOptions, tutorDirFor } from "./adapter.js";
 import { AGY_UI_MCP_SERVER, AGY_UI_PLUGIN_NAME, agyTurnArgs } from "./agy-args.js";
+import { runJsonlTurn } from "./spawn-jsonl.js";
 import { renderUiProtocol } from "./ui-protocol.js";
 
 const run = promisify(execFile);
-const STDERR_TAIL_LINES = 20;
-const KILL_GRACE_MS = 5_000;
 /** In the turn's state dir. */
 const CONVERSATION_FILE = "agy-conversation";
 const UI_EVENT_LOG_FILE = "agy-ui-events.jsonl";
@@ -40,8 +38,6 @@ export interface AgyCliOptions {
   log?: (message: string) => void;
 }
 
-type ExitInfo = { code: number | null; error?: NodeJS.ErrnoException };
-
 /** Runs one `agy -p` process per turn and maps its stream-json output to TutorEvents. */
 export class AgyCliAdapter implements HarnessAdapter {
   private readonly bin: string;
@@ -62,80 +58,33 @@ export class AgyCliAdapter implements HarnessAdapter {
     // Created before the spawn: it times the turn.
     const parser = new AgyStreamParser(this.log, (name, streamed) => eventLog.take(name, streamed));
 
-    const child = spawn(
-      this.bin,
-      agyTurnArgs({
-        input: turn.input,
-        conversationId,
-        contextDir: turn.contextDir,
-        model: this.opts.model,
-      }),
-      {
+    let savedConversationId = conversationId;
+    try {
+      yield* runJsonlTurn({
+        name: "agy",
+        bin: this.bin,
+        args: agyTurnArgs({
+          input: turn.input,
+          conversationId,
+          contextDir: turn.contextDir,
+          model: this.opts.model,
+        }),
         cwd: turn.cwd,
         env: this.opts.env,
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    );
-    const exited = new Promise<ExitInfo>((resolve) => {
-      child.once("error", (error) => resolve({ code: null, error }));
-      child.once("close", (code) => resolve({ code }));
-    });
-
-    const stderrTail: string[] = [];
-    createInterface({ input: child.stderr }).on("line", (line) => {
-      stderrTail.push(line);
-      if (stderrTail.length > STDERR_TAIL_LINES) stderrTail.shift();
-    });
-
-    let stopReason: "cancelled" | "timeout" | undefined;
-    let killTimer: NodeJS.Timeout | undefined;
-    const stop = (reason: "cancelled" | "timeout") => {
-      if (stopReason || child.exitCode !== null) return;
-      stopReason = reason;
-      child.kill("SIGTERM");
-      killTimer = setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS);
-    };
-    const onAbort = () => stop("cancelled");
-    turn.signal.addEventListener("abort", onAbort, { once: true });
-    if (turn.signal.aborted) onAbort();
-    const timer = setTimeout(() => stop("timeout"), this.opts.timeoutMs);
-
-    let savedConversationId = conversationId;
-    let terminal: "turn-end" | "error" | undefined;
-    try {
-      for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
-        // ui-mcp logs a call before agy reports it: catch up before parsing the report.
-        if (line.includes('"call_mcp_tool"')) await eventLog.refresh();
-        const parsed = parser.parseLine(line);
-        if (parsed.conversationId && parsed.conversationId !== savedConversationId) {
-          savedConversationId = parsed.conversationId;
-          await writeConversationId(turn.stateDir, savedConversationId);
-        }
-        for (const event of parsed.events) {
-          if (event.type === "turn-end" || event.type === "error") terminal = event.type;
-          yield event;
-        }
-      }
-      const { code, error } = await exited;
-      if (stopReason === "cancelled") yield CANCELLED;
-      else if (stopReason === "timeout") {
-        yield { type: "error", message: `turn timed out after ${this.opts.timeoutMs / 1000}s` };
-      } else if (error) {
-        yield { type: "error", message: this.notFound(error) ?? error.message };
-      } else if (code !== 0 && terminal !== "error") {
-        yield {
-          type: "error",
-          message: `agy exited with code ${code}`,
-          detail: stderrTail.join("\n"),
-        };
-      } else if (code === 0 && !terminal) {
-        yield { type: "error", message: "agy exited without a result" };
-      }
+        timeoutMs: this.opts.timeoutMs,
+        signal: turn.signal,
+        onLine: async (line) => {
+          // ui-mcp logs a call before agy reports it: catch up before parsing the report.
+          if (line.includes('"call_mcp_tool"')) await eventLog.refresh();
+          const parsed = parser.parseLine(line);
+          if (parsed.conversationId && parsed.conversationId !== savedConversationId) {
+            savedConversationId = parsed.conversationId;
+            await writeConversationId(turn.stateDir, savedConversationId);
+          }
+          return parsed.events;
+        },
+      });
     } finally {
-      clearTimeout(timer);
-      clearTimeout(killTimer);
-      turn.signal.removeEventListener("abort", onAbort);
-      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
       await eventLog.close();
     }
   }

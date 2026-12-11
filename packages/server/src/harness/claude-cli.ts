@@ -1,18 +1,16 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import type { Health, TutorEvent } from "@socrates/protocol";
 import { uiMcpConfig } from "@socrates/ui-mcp/config";
 import { parseLine } from "../stream/parse.js";
-import { CANCELLED, type HarnessAdapter, type TurnOptions, tutorDirFor } from "./adapter.js";
+import { type HarnessAdapter, type TurnOptions, tutorDirFor } from "./adapter.js";
 import { claudeTurnArgs } from "./claude-args.js";
+import { runJsonlTurn } from "./spawn-jsonl.js";
 import { renderUiProtocol } from "./ui-protocol.js";
 
 const run = promisify(execFile);
-const STDERR_TAIL_LINES = 20;
-const KILL_GRACE_MS = 5_000;
 
 export interface ClaudeCliOptions {
   /** Executable to run; default `claude` from PATH. */
@@ -28,8 +26,6 @@ export interface ClaudeCliOptions {
   env?: NodeJS.ProcessEnv;
   log?: (message: string) => void;
 }
-
-type ExitInfo = { code: number | null; error?: NodeJS.ErrnoException };
 
 /** Runs one `claude -p` process per turn (spec §2, §3) and maps failures per spec §5. */
 export class ClaudeCliAdapter implements HarnessAdapter {
@@ -51,9 +47,10 @@ export class ClaudeCliAdapter implements HarnessAdapter {
         throw error;
       })),
     ]);
-    const child = spawn(
-      this.bin,
-      claudeTurnArgs({
+    yield* runJsonlTurn({
+      name: "claude",
+      bin: this.bin,
+      args: claudeTurnArgs({
         input: turn.input,
         sessionId: turn.sessionId,
         isFirst: turn.isFirst,
@@ -61,66 +58,12 @@ export class ClaudeCliAdapter implements HarnessAdapter {
         systemPromptPath,
         contextDir: turn.contextDir,
       }),
-      {
-        cwd: turn.cwd,
-        env: this.opts.env,
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    );
-    const exited = new Promise<ExitInfo>((resolve) => {
-      child.once("error", (error) => resolve({ code: null, error }));
-      child.once("close", (code) => resolve({ code }));
+      cwd: turn.cwd,
+      env: this.opts.env,
+      timeoutMs: this.opts.timeoutMs,
+      signal: turn.signal,
+      onLine: (line) => parseLine(line, this.log),
     });
-
-    const stderrTail: string[] = [];
-    createInterface({ input: child.stderr }).on("line", (line) => {
-      stderrTail.push(line);
-      if (stderrTail.length > STDERR_TAIL_LINES) stderrTail.shift();
-    });
-
-    let stopReason: "cancelled" | "timeout" | undefined;
-    let killTimer: NodeJS.Timeout | undefined;
-    const stop = (reason: "cancelled" | "timeout") => {
-      if (stopReason || child.exitCode !== null) return;
-      stopReason = reason;
-      child.kill("SIGTERM");
-      killTimer = setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS);
-    };
-    const onAbort = () => stop("cancelled");
-    turn.signal.addEventListener("abort", onAbort, { once: true });
-    if (turn.signal.aborted) onAbort();
-    const timer = setTimeout(() => stop("timeout"), this.opts.timeoutMs);
-
-    /** How the stream itself ended the turn, if it did. */
-    let terminal: "turn-end" | "error" | undefined;
-    try {
-      for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
-        for (const event of parseLine(line, this.log)) {
-          if (event.type === "turn-end" || event.type === "error") terminal = event.type;
-          yield event;
-        }
-      }
-      const { code, error } = await exited;
-      if (stopReason === "cancelled") yield CANCELLED;
-      else if (stopReason === "timeout") {
-        yield { type: "error", message: `turn timed out after ${this.opts.timeoutMs / 1000}s` };
-      } else if (error) {
-        yield { type: "error", message: this.notFound(error) ?? error.message };
-      } else if (code !== 0 && terminal !== "error") {
-        yield {
-          type: "error",
-          message: `claude exited with code ${code}`,
-          detail: stderrTail.join("\n"),
-        };
-      } else if (code === 0 && !terminal) {
-        yield { type: "error", message: "claude exited without a result" };
-      }
-    } finally {
-      clearTimeout(timer);
-      clearTimeout(killTimer);
-      turn.signal.removeEventListener("abort", onAbort);
-      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    }
   }
 
   async health(): Promise<Health> {
