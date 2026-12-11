@@ -11,12 +11,13 @@ const fixture = (name: string) =>
   fileURLToPath(new URL(`../../../../fixtures/${name}.jsonl`, import.meta.url));
 
 const MCP_CONFIG_DIR = mkdtempSync(join(tmpdir(), "socrates-mcp-"));
+const SYSTEM_PROMPT = fileURLToPath(new URL("../../../../prompt/ui-protocol.md", import.meta.url));
 
 function adapter(env: Record<string, string>, timeoutMs = 10_000) {
   return new ClaudeCliAdapter({
     bin: FAKE_CLAUDE,
     mcpConfigDir: MCP_CONFIG_DIR,
-    systemPromptPath: "/cfg/ui-protocol.md",
+    systemPromptPath: SYSTEM_PROMPT,
     timeoutMs,
     env: { ...process.env, ...env },
     log: () => {},
@@ -27,6 +28,7 @@ function turn(overrides: Partial<TurnOptions> = {}): TurnOptions {
   return {
     sessionId: "11111111-1111-4111-8111-111111111111",
     cwd: mkdtempSync(join(tmpdir(), "socrates-turn-")),
+    stateDir: mkdtempSync(join(tmpdir(), "socrates-state-")),
     input: "Teach me SQL",
     isFirst: true,
     signal: new AbortController().signal,
@@ -62,6 +64,12 @@ describe("ClaudeCliAdapter", () => {
     const mcpConfigPath = args[args.indexOf("--mcp-config") + 1];
     expect(mcpConfigPath).toBe(join(MCP_CONFIG_DIR, `${opts.sessionId}.json`));
     expect(cwd).toMatch(/socrates-turn-/);
+
+    // The appended protocol names the tools as claude shows them, with no template left.
+    const prompt = readFileSync(args[args.indexOf("--append-system-prompt-file") + 1], "utf8");
+    expect(prompt).toContain("`mcp__ui__ask_question`");
+    expect(prompt).toContain("`mcp__ui__create_tutor_file`");
+    expect(prompt).not.toContain("{{");
   });
 
   it("writes a per-session MCP config whose tutor dir is <workDir>/tutor-data", async () => {
@@ -156,7 +164,7 @@ describe("ClaudeCliAdapter", () => {
     const h = new ClaudeCliAdapter({
       bin: "/nonexistent/claude",
       mcpConfigDir: MCP_CONFIG_DIR,
-      systemPromptPath: "y",
+      systemPromptPath: SYSTEM_PROMPT,
       timeoutMs: 1000,
       log: () => {},
     });

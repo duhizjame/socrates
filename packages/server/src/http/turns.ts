@@ -158,6 +158,7 @@ export class TurnRunner {
       const events = harness.runTurn({
         sessionId: id,
         cwd: store.workDir(id),
+        stateDir: store.stateDir(id),
         ...(contextDir ? { contextDir } : {}),
         input: text,
         isFirst,

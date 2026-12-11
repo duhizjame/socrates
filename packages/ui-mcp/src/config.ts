@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import { UI_MCP_SERVER_NAME } from "@socrates/protocol";
 
 export interface UiMcpConfigOptions {
-  /** Optional NDJSON file where validated tool calls are appended with untruncated args. */
+  /** Optional NDJSON file where every UI tool call (valid or not) is appended with untruncated args. */
   eventLogPath?: string;
   /** Enables the create-only `create_tutor_file` tool, writing under this directory. */
   tutorDir?: string;

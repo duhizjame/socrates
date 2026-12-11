@@ -5,6 +5,11 @@ export interface TurnOptions {
   sessionId: string;
   /** The tutor's working directory for this session. */
   cwd: string;
+  /**
+   * Private per-session folder for the adapter's own bookkeeping (e.g. agy's conversation
+   * id), outside the tutor's working directory. May not exist yet.
+   */
+  stateDir: string;
   /** Optional read-only reference directory passed to the CLI via `--add-dir`. */
   contextDir?: string;
   input: string;

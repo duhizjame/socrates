@@ -89,7 +89,8 @@ export class AgyStreamParser {
   /** Create one parser per turn: it times the turn from its construction (`now`, ms). */
   constructor(
     private readonly log: Log = console.warn,
-    private readonly resolveUiToolInput?: (name: UiToolName, fallback: unknown) => unknown,
+    /** The untruncated input of a UI call agy reported with `streamed` args. */
+    private readonly resolveUiToolInput?: (name: UiToolName, streamed: unknown) => unknown,
     private readonly now: () => number = Date.now,
   ) {
     this.startedAt = now();

@@ -13,7 +13,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { TUTOR_FILE_TOOL, UI_TOOLS } from "@socrates/protocol";
-import { ASK_QUESTION_RESULT, createUiServer } from "./index.js";
+import { ASK_QUESTION_RESULT, createUiServer, tapUiToolCalls } from "./index.js";
 
 let client: Client;
 
@@ -100,6 +100,25 @@ describe("ui-mcp", () => {
     await c.callTool({ name: "show_lesson", arguments: { title: "Long", html } });
     await c.close();
     expect(calls).toEqual([{ name: "show_lesson", input: { title: "Long", html } }]);
+  });
+
+  it("taps every UI tool call in order, invalid ones included, before it is handled", async () => {
+    const calls: unknown[] = [];
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await createUiServer().connect(st);
+    tapUiToolCalls(st, (call) => calls.push(call));
+    const c = new Client({ name: "test-tap", version: "0.0.0" });
+    await c.connect(ct);
+    const html = `<p>${"x".repeat(1000)}</p>`;
+    const invalid = await c.callTool({ name: "show_lesson", arguments: { html } });
+    expect(invalid.isError).toBe(true);
+    await c.callTool({ name: "show_lesson", arguments: { title: "Long", html } });
+    await c.callTool({ name: "not_a_ui_tool", arguments: {} }).catch(() => {});
+    await c.close();
+    expect(calls).toEqual([
+      { tool: "show_lesson", input: { html }, valid: false },
+      { tool: "show_lesson", input: { title: "Long", html }, valid: true },
+    ]);
   });
 
   it("does not offer create_tutor_file without a tutor dir", async () => {

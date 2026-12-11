@@ -45,6 +45,11 @@ export class Store {
     return join(this.dataDir, "work", checkId(id));
   }
 
+  /** Per-session folder for harness bookkeeping the tutor must not see: sessions/<id>/harness. */
+  stateDir(id: string): string {
+    return join(this.sessionDir(id), "harness");
+  }
+
   private sessionDir(id: string): string {
     return join(this.dataDir, "sessions", checkId(id));
   }

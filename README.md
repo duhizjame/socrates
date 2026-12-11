@@ -117,7 +117,8 @@ data/
 │   └── <session-id>/
 │       ├── meta.json      # Session metadata (topic, target level, kind, timestamps, status)
 │       ├── events.jsonl   # Append-only log of stored tutor and learner events
-│       └── map.json       # Latest skill map snapshot for the session
+│       ├── map.json       # Latest skill map snapshot for the session
+│       └── harness/       # Adapter bookkeeping kept out of the tutor's view (agy conversation id, ui-mcp call log)
 ├── review.json            # Cross-course spaced-review schedule and due state
 ├── work/
 │   └── <session-id>/      # Working directory passed to `claude -p` for hands-on exercises

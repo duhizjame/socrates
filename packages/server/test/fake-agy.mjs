@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // Stand-in for the `agy` CLI in adapter tests. Behaviour comes from env vars:
-//   FAKE_AGY_MODE      ok | fail | hang | error-result | silent (default ok)
+//   FAKE_AGY_MODE      ok | fail | hang | error-result | silent | truncated-lesson
+//                      | retry-lesson | retry-lesson-unlogged (default ok)
 //   FAKE_AGY_CONV_ID   conversation id emitted in init/result (default agy-conv-1)
 //   FAKE_AGY_ARGV      if set, argv and cwd are written there as JSON
 //   FAKE_AGY_LOGGED_IN "false" to fail `agy models`
-import { appendFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const args = process.argv.slice(2);
@@ -28,6 +29,38 @@ if (env.FAKE_AGY_ARGV) {
 
 const convId = env.FAKE_AGY_CONV_ID ?? "agy-conv-1";
 const line = (o) => process.stdout.write(JSON.stringify(o) + "\n");
+
+/** What ui-mcp would append to its --event-log (path from the staged plugin config). */
+const logUiCall = (call) => {
+  const config = JSON.parse(
+    readFileSync(join(process.cwd(), ".agents/plugins/socrates-ui/mcp_config.json"), "utf8"),
+  );
+  const args = config.mcpServers.ui.args;
+  appendFileSync(args[args.indexOf("--event-log") + 1], `${JSON.stringify(call)}\n`);
+};
+/** A DONE call_mcp_tool step for a UI tool, with agy's 512-char truncation of strings. */
+const uiStep = (stepIndex, toolName, args, error) => {
+  const truncate = (v) => (typeof v === "string" && v.length > 512 ? `${v.slice(0, 512)}…` : v);
+  line({
+    event: "step_update",
+    step_update: {
+      conversation_id: convId,
+      step_index: stepIndex,
+      state: "DONE",
+      step_type: "tool",
+      tool_name: "call_mcp_tool",
+      tool_info: {
+        name: "call_mcp_tool",
+        parameters: {
+          ServerName: "socrates-ui_ui",
+          ToolName: toolName,
+          Arguments: Object.fromEntries(Object.entries(args).map(([k, v]) => [k, truncate(v)])),
+        },
+        ...(error ? { error: { type: "tool_error", message: error } } : { output: "ok" }),
+      },
+    },
+  });
+};
 
 switch (env.FAKE_AGY_MODE ?? "ok") {
   case "ok":
@@ -71,10 +104,7 @@ switch (env.FAKE_AGY_MODE ?? "ok") {
     const truncatedHtml = `${fullHtml.slice(0, 512)}…`;
     line({ event: "init", conversation_id: convId, init: { cwd: process.cwd(), tools: [] } });
     // Simulate ui-mcp writing the full payload before agy emits the truncated step_update.
-    appendFileSync(
-      join(process.cwd(), ".socrates-ui-events.jsonl"),
-      `${JSON.stringify({ tool: "show_lesson", input: { title: "Big Lesson", html: fullHtml } })}\n`,
-    );
+    logUiCall({ tool: "show_lesson", input: { title: "Big Lesson", html: fullHtml }, valid: true });
     line({
       event: "step_update",
       step_update: {
@@ -97,6 +127,23 @@ switch (env.FAKE_AGY_MODE ?? "ok") {
     line({
       event: "result",
       result: { conversation_id: convId, status: "SUCCESS", duration_seconds: 0.5 },
+    });
+    break;
+  }
+  case "retry-lesson":
+  case "retry-lesson-unlogged": {
+    // Call 1 lacks a title and fails validation; the model retries with a valid Call 2.
+    const bad = { html: `<div>${"B".repeat(1500)}</div>` };
+    const good = { title: "Retried", html: `<section>${"C".repeat(1500)}</section>` };
+    line({ event: "init", conversation_id: convId, init: { cwd: process.cwd(), tools: [] } });
+    if (env.FAKE_AGY_MODE === "retry-lesson")
+      logUiCall({ tool: "show_lesson", input: bad, valid: false });
+    uiStep(1, "show_lesson", bad, "invalid arguments: title is required");
+    logUiCall({ tool: "show_lesson", input: good, valid: true });
+    uiStep(2, "show_lesson", good);
+    line({
+      event: "result",
+      result: { conversation_id: convId, status: "SUCCESS", response: "", duration_seconds: 9 },
     });
     break;
   }

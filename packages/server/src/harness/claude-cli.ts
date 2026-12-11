@@ -8,6 +8,7 @@ import { uiMcpConfig } from "@socrates/ui-mcp/config";
 import { parseLine } from "../stream/parse.js";
 import { CANCELLED, type HarnessAdapter, type TurnOptions, tutorDirFor } from "./adapter.js";
 import { claudeTurnArgs } from "./claude-args.js";
+import { renderUiProtocol } from "./ui-protocol.js";
 
 const run = promisify(execFile);
 const STDERR_TAIL_LINES = 20;
@@ -18,9 +19,10 @@ export interface ClaudeCliOptions {
   bin?: string;
   /**
    * Folder for the per-session `--mcp-config` files (`<sessionId>.json`), each pointing
-   * ui-mcp at that session's tutor dir.
+   * ui-mcp at that session's tutor dir, and for the rendered UI protocol.
    */
   mcpConfigDir: string;
+  /** The `prompt/ui-protocol.md` template, rendered with claude's tool names. */
   systemPromptPath: string;
   timeoutMs: number;
   env?: NodeJS.ProcessEnv;
@@ -33,6 +35,8 @@ type ExitInfo = { code: number | null; error?: NodeJS.ErrnoException };
 export class ClaudeCliAdapter implements HarnessAdapter {
   private readonly bin: string;
   private readonly log: (message: string) => void;
+  /** The rendered UI protocol file, written once per adapter. */
+  private systemPrompt?: Promise<string>;
 
   constructor(private readonly opts: ClaudeCliOptions) {
     this.bin = opts.bin ?? "claude";
@@ -40,7 +44,13 @@ export class ClaudeCliAdapter implements HarnessAdapter {
   }
 
   async *runTurn(turn: TurnOptions): AsyncGenerator<TutorEvent> {
-    const mcpConfigPath = await this.writeMcpConfig(turn);
+    const [mcpConfigPath, systemPromptPath] = await Promise.all([
+      this.writeMcpConfig(turn),
+      (this.systemPrompt ??= this.writeSystemPrompt().catch((error: unknown) => {
+        this.systemPrompt = undefined; // retry next turn
+        throw error;
+      })),
+    ]);
     const child = spawn(
       this.bin,
       claudeTurnArgs({
@@ -48,7 +58,7 @@ export class ClaudeCliAdapter implements HarnessAdapter {
         sessionId: turn.sessionId,
         isFirst: turn.isFirst,
         mcpConfigPath,
-        systemPromptPath: this.opts.systemPromptPath,
+        systemPromptPath,
         contextDir: turn.contextDir,
       }),
       {
@@ -154,6 +164,14 @@ export class ClaudeCliAdapter implements HarnessAdapter {
 
   private notFound(error: NodeJS.ErrnoException): string | undefined {
     return error.code === "ENOENT" ? `claude CLI not found: ${this.bin}` : undefined;
+  }
+
+  private async writeSystemPrompt(): Promise<string> {
+    const path = join(this.opts.mcpConfigDir, "ui-protocol.claude.md");
+    const text = await renderUiProtocol(this.opts.systemPromptPath, "claude");
+    await mkdir(this.opts.mcpConfigDir, { recursive: true });
+    await writeFile(path, text);
+    return path;
   }
 
   /** Writes this session's ui-mcp config (absolute paths: the CLI runs in the work dir). */

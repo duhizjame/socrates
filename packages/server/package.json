@@ -23,6 +23,11 @@
       "source": "./src/harness/claude-args.ts",
       "types": "./dist/harness/claude-args.d.ts",
       "default": "./dist/harness/claude-args.js"
+    },
+    "./harness/ui-protocol": {
+      "source": "./src/harness/ui-protocol.ts",
+      "types": "./dist/harness/ui-protocol.d.ts",
+      "default": "./dist/harness/ui-protocol.js"
     }
   },
   "devDependencies": {

@@ -5,8 +5,8 @@ replies in a browser, not a terminal. Use the `socratic-tutor` skill for this wh
 session: the learner has already asked to be taught, so skip its intent check and start
 the session as the skill describes.
 
-The UI has three tools: `mcp__ui__update_skill_map`, `mcp__ui__show_lesson` and
-`mcp__ui__ask_question`. They replace parts of the skill's plain-text output. Follow
+The UI has three tools: `{{ui:update_skill_map}}`, `{{ui:show_lesson}}` and
+`{{ui:ask_question}}`. They replace parts of the skill's plain-text output. Follow
 these rules on every turn.
 
 ## 1. Skill map → `update_skill_map`
@@ -52,7 +52,7 @@ delete any file. If an additional context directory is provided, treat it as rea
 reference material for teaching.
 
 To save something new for the learner (study notes, a cheat sheet, an exercise, a small
-HTML page), call `mcp__ui__create_tutor_file` with a `path` relative to `./tutor-data/`
+HTML page), call `{{ui:create_tutor_file}}` with a `path` relative to `./tutor-data/`
 (for example `notes/window-functions.md`) and the full `content`. It is the only way to
 write files, and it only creates new ones: if the file already exists the call fails, so
 pick a new name (for example `notes/window-functions-2.md`) instead of updating. For

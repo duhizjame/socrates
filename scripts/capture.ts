@@ -13,6 +13,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { claudeTurnArgs } from "@socrates/server/harness/claude-args";
+import { renderUiProtocol } from "@socrates/server/harness/ui-protocol";
 import { uiMcpConfig } from "@socrates/ui-mcp/config";
 
 const root = resolve(import.meta.dirname, "..");
@@ -34,13 +35,18 @@ const mcpConfigPath = join(dataDir, "ui-mcp.json");
 mkdirSync(cwd, { recursive: true });
 mkdirSync(join(root, "fixtures"), { recursive: true });
 writeFileSync(mcpConfigPath, JSON.stringify(uiMcpConfig(), null, 2));
+const systemPromptPath = join(dataDir, "ui-protocol.claude.md");
+writeFileSync(
+  systemPromptPath,
+  await renderUiProtocol(join(root, "prompt", "ui-protocol.md"), "claude"),
+);
 
 const args = claudeTurnArgs({
   input,
   sessionId,
   isFirst: !values.resume,
   mcpConfigPath,
-  systemPromptPath: join(root, "prompt", "ui-protocol.md"),
+  systemPromptPath,
 });
 
 console.error(`session ${sessionId} → fixtures/${name}.jsonl`);

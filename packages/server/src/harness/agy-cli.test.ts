@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,6 +24,7 @@ function turn(overrides: Partial<TurnOptions> = {}): TurnOptions {
   return {
     sessionId: "11111111-1111-4111-8111-111111111111",
     cwd: mkdtempSync(join(tmpdir(), "socrates-agy-turn-")),
+    stateDir: join(mkdtempSync(join(tmpdir(), "socrates-agy-state-")), "harness"),
     input: "Teach me SQL",
     isFirst: true,
     signal: new AbortController().signal,
@@ -60,7 +61,16 @@ describe("AgyCliAdapter", () => {
       }
     ).mcpServers.ui.args;
     expect(mcpArgs[mcpArgs.indexOf("--tutor-dir") + 1]).toBe(join(first.cwd, "tutor-data"));
-    expect(readFileSync(join(pluginDir, "rules", "AGENTS.md"), "utf8")).toContain("socrates-ui_ui");
+    const rules = readFileSync(join(pluginDir, "rules", "AGENTS.md"), "utf8");
+    expect(rules).toContain("socrates-ui_ui");
+    expect(rules).toContain("`ask_question`");
+    expect(rules).toContain("`create_tutor_file`");
+    expect(rules).not.toContain("mcp__ui__");
+    expect(rules).not.toContain("{{");
+
+    // Adapter state lives in the session's state dir, not in the tutor's work dir.
+    expect(readdirSync(first.cwd).filter((f) => f.startsWith(".socrates"))).toEqual([]);
+    expect(readdirSync(first.stateDir)).toContain("agy-conversation");
 
     // First turn has no --resume, uses --dangerously-skip-permissions, allows Read/UI MCP, denies shell, writes and edits.
     const firstArgv = JSON.parse(readFileSync(argvFile, "utf8")) as { args: string[]; cwd: string };
@@ -78,6 +88,7 @@ describe("AgyCliAdapter", () => {
     // Second turn resumes the saved agy conversation id and forwards contextDir + model.
     const second = turn({
       cwd: first.cwd,
+      stateDir: first.stateDir,
       isFirst: false,
       contextDir: "/tmp/ref-repo",
     });
@@ -103,6 +114,34 @@ describe("AgyCliAdapter", () => {
       type: "lesson",
       lesson: { title: "Big Lesson", html: `<div>${"A".repeat(1200)}</div>` },
     });
+  });
+
+  it("pairs each UI call with its own logged payload when a call is retried", async () => {
+    for (const mode of ["retry-lesson", "retry-lesson-unlogged"]) {
+      const events = await collect(adapter({ FAKE_AGY_MODE: mode }), turn());
+      const lessons = events.filter((e) => e.type === "lesson");
+      expect(lessons, mode).toEqual([
+        {
+          type: "lesson",
+          lesson: { title: "Retried", html: `<section>${"C".repeat(1500)}</section>` },
+        },
+      ]);
+    }
+  });
+
+  it("resumes and moves the state of sessions stored in the work dir", async () => {
+    const argvFile = join(mkdtempSync(join(tmpdir(), "socrates-agy-argv-")), "argv.json");
+    const legacy = turn({ isFirst: false });
+    writeFileSync(join(legacy.cwd, ".socrates-agy-conversation"), "agy-legacy-7\n");
+    writeFileSync(join(legacy.cwd, ".socrates-ui-events.jsonl"), "");
+    await collect(adapter({ FAKE_AGY_ARGV: argvFile }), legacy);
+    const { args } = JSON.parse(readFileSync(argvFile, "utf8")) as { args: string[] };
+    expect(args[args.indexOf("--resume") + 1]).toBe("agy-legacy-7");
+    expect(readdirSync(legacy.cwd).filter((f) => f.startsWith(".socrates"))).toEqual([]);
+    // The fake agy reported its own conversation id, which replaces the migrated one.
+    expect(readFileSync(join(legacy.stateDir, "agy-conversation"), "utf8").trim()).toBe(
+      "agy-conv-1",
+    );
   });
 
   it("reports non-zero exit, error results, silent exits, timeouts, and aborts", async () => {

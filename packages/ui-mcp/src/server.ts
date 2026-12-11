@@ -1,6 +1,7 @@
 import { mkdir, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
   LESSON_HTML_MAX_BYTES,
   TUTOR_DIR_NAME,
@@ -141,4 +142,36 @@ export function createUiServer(opts: UiServerOptions = {}): McpServer {
     );
   }
   return server;
+}
+
+/** One `tools/call` request for a UI tool, as the model sent it. */
+export interface UiToolCall {
+  tool: UiToolName;
+  input: unknown;
+  /** Whether `input` passes the tool's schema (an invalid call gets an error result). */
+  valid: boolean;
+}
+
+const isUiToolName = (name: unknown): name is UiToolName =>
+  typeof name === "string" && Object.hasOwn(UI_TOOLS, name);
+
+/**
+ * Reports every UI tool call `transport` receives, valid or not, in arrival order and
+ * before the server answers it. Unlike `onToolCall` (valid calls only), this lets a reader
+ * pair each call with the harness's record of it even when the model retries a call the
+ * server refused. Call it after `server.connect(transport)`, which installs the handler
+ * this wraps.
+ */
+export function tapUiToolCalls(transport: Transport, onCall: (call: UiToolCall) => void): void {
+  const handle = transport.onmessage;
+  transport.onmessage = (message, extra) => {
+    if ("method" in message && message.method === "tools/call") {
+      const params = (message.params ?? {}) as { name?: unknown; arguments?: unknown };
+      if (isUiToolName(params.name)) {
+        const valid = UI_TOOLS[params.name].safeParse(params.arguments).success;
+        onCall({ tool: params.name, input: params.arguments, valid });
+      }
+    }
+    handle?.(message, extra);
+  };
 }
