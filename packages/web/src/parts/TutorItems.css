@@ -55,6 +55,20 @@
   font-size: 14px;
   color: var(--danger);
 }
+.item-error p {
+  margin: 0;
+}
+.item-error details {
+  margin-top: 4px;
+  color: var(--ink);
+}
+.item-error pre {
+  margin: 6px 0 0;
+  font-size: 12px;
+  white-space: pre-wrap;
+  max-height: 200px;
+  overflow: auto;
+}
 
 /* markdown */
 .md > :first-child {

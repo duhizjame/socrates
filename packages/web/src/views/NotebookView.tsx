@@ -160,6 +160,8 @@ export function NotebookView({ session, dueSkillIds }: ViewProps) {
             onSend={session.send}
             onCancel={session.cancel}
             onRetry={session.retry}
+            draft={session.draft}
+            retryText={session.retryText}
           />
         </article>
       </main>

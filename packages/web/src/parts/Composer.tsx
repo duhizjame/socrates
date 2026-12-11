@@ -1,5 +1,6 @@
 import type { StoredEvent } from "@socrates/protocol";
-import { useState } from "preact/hooks";
+import { useEffect, useId, useRef, useState } from "preact/hooks";
+import type { Draft } from "../lib/useSession.js";
 import { CommandChips, type Command } from "./CommandChips.js";
 import "./Composer.css";
 
@@ -14,6 +15,10 @@ export interface ComposerProps {
   onSend(text: string): void;
   onCancel(): void;
   onRetry(): void;
+  /** An answer the server never took (rejected, withdrawn offline): put back in the box. */
+  draft?: Draft | null;
+  /** The answer behind a failed turn, offered for "Edit & retry". */
+  retryText?: string | null;
   /** "chat": bottom bar; "notebook": the active "Your turn" cell. */
   variant?: "chat" | "notebook";
   /** Command chips to offer next to the input. */
@@ -40,11 +45,26 @@ function SendIcon() {
   );
 }
 
-/** Answer box: locked while a turn runs (with Cancel); after a failed turn, offers Retry. */
+/**
+ * Answer box: locked while a turn runs (with Cancel); after a failed turn, offers Retry
+ * and Edit & retry. An answer the server never took comes back as `draft` and refills an
+ * empty box (also when the box mounts afresh), so a refusal never loses what was typed.
+ */
 export function Composer(props: ComposerProps) {
-  const { running, error, rejected, variant = "chat", chips } = props;
-  const [text, setText] = useState("");
+  const { running, error, rejected, variant = "chat", chips, draft, retryText } = props;
+  const [text, setText] = useState(draft?.text ?? "");
+  const input = useRef<HTMLTextAreaElement>(null);
+  const id = useId();
   const canSend = !running && text.trim().length > 0;
+
+  useEffect(() => {
+    if (draft) setText((t) => (t.trim() ? t : draft.text));
+  }, [draft]);
+
+  const editAndRetry = () => {
+    if (retryText) setText(retryText);
+    input.current?.focus();
+  };
 
   const submit = () => {
     if (!canSend) return;
@@ -61,7 +81,9 @@ export function Composer(props: ComposerProps) {
   const chipRow = chips && chips.length > 0 && (
     <CommandChips commands={chips} disabled={running} onCommand={(c) => props.onSend(c)} />
   );
-  const id = variant === "notebook" ? "nb-answer" : "chat-answer";
+  const hint = props.enterToSend
+    ? "Enter to send · Shift+Enter for a new line"
+    : "Ctrl+Enter to submit";
 
   return (
     <div class={`composer composer-${variant}${running ? " is-running" : ""}`}>
@@ -79,9 +101,16 @@ export function Composer(props: ComposerProps) {
               </details>
             )}
           </div>
-          <button type="button" class="btn" onClick={props.onRetry}>
-            Retry
-          </button>
+          <div class="composer-alert-actions">
+            {retryText && (
+              <button type="button" class="btn" onClick={editAndRetry}>
+                Edit &amp; retry
+              </button>
+            )}
+            <button type="button" class="btn" onClick={props.onRetry}>
+              Retry
+            </button>
+          </div>
         </div>
       )}
       {rejected && !running && (
@@ -97,7 +126,9 @@ export function Composer(props: ComposerProps) {
           {variant === "notebook" ? "Your turn" : "Your answer"}
         </label>
         <textarea
+          ref={input}
           id={id}
+          aria-describedby={running ? undefined : `${id}-hint`}
           rows={variant === "notebook" ? 3 : 2}
           value={text}
           disabled={running}
@@ -134,6 +165,12 @@ export function Composer(props: ComposerProps) {
           </div>
         )}
       </div>
+
+      {!running && (
+        <span id={`${id}-hint`} class="composer-hint">
+          {hint}
+        </span>
+      )}
 
       {running && (
         <div class="composer-running" role="status">

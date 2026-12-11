@@ -124,3 +124,76 @@ describe("Composer", () => {
     expect(props.onSend).toHaveBeenCalledWith("Just tell me");
   });
 });
+
+describe("Composer drafts", () => {
+  const base: ComposerProps = {
+    running: false,
+    error: null,
+    rejected: null,
+    onSend: () => {},
+    onCancel: () => {},
+    onRetry: () => {},
+  };
+  const box = () => screen.getByLabelText("Your answer") as HTMLTextAreaElement;
+
+  it("puts a rejected answer back in the box", () => {
+    const { rerender } = render(<Composer {...base} />);
+    fireEvent.input(box(), { target: { value: "It keeps every row" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    expect(box().value).toBe("");
+    rerender(<Composer {...base} running />);
+    rerender(
+      <Composer {...base} rejected="unknown session" draft={{ text: "It keeps every row" }} />,
+    );
+    expect(box().value).toBe("It keeps every row");
+  });
+
+  it("restores the returned draft when it mounts (the notebook moves the box)", () => {
+    render(<Composer {...base} variant="notebook" draft={{ text: "my reasoning" }} />);
+    expect((screen.getByLabelText("Your turn") as HTMLTextAreaElement).value).toBe("my reasoning");
+  });
+
+  it("never overwrites what the learner is typing", () => {
+    const { rerender } = render(<Composer {...base} />);
+    fireEvent.input(box(), { target: { value: "new text" } });
+    rerender(<Composer {...base} draft={{ text: "old" }} />);
+    expect(box().value).toBe("new text");
+  });
+
+  it("offers Edit & retry after a failed turn, loading the failed answer", () => {
+    render(
+      <Composer
+        {...base}
+        error={{ type: "error", message: "usage limit" }}
+        retryText="It keeps every row"
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Edit & retry" }));
+    expect(box().value).toBe("It keeps every row");
+    expect(document.activeElement).toBe(box());
+  });
+
+  it("gives each textarea its own id", () => {
+    render(
+      <>
+        <Composer {...base} />
+        <Composer {...base} />
+      </>,
+    );
+    const ids = screen.getAllByLabelText("Your answer").map((el) => el.id);
+    expect(ids).toHaveLength(2);
+    expect(ids[0]).not.toBe(ids[1]);
+  });
+
+  it("shows how to submit from the keyboard", () => {
+    const { rerender } = render(<Composer {...base} enterToSend />);
+    expect(box().getAttribute("aria-describedby")).toBeTruthy();
+    expect(document.getElementById(box().getAttribute("aria-describedby")!)?.textContent).toMatch(
+      /Enter to send.*Shift\+Enter/,
+    );
+    rerender(<Composer {...base} />);
+    expect(document.getElementById(box().getAttribute("aria-describedby")!)?.textContent).toMatch(
+      /Ctrl\+Enter/,
+    );
+  });
+});

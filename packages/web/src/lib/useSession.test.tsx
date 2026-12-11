@@ -233,6 +233,53 @@ describe("useSession", () => {
     expect(current().rejected).toBe("could not reach the server");
   });
 
+  it("hands a rejected answer back as a draft", async () => {
+    const { current, reject } = await setup();
+    act(() => current().send("my answer"));
+    expect(current().draft).toBeNull();
+    reject("unknown session");
+    expect(current().draft?.text).toBe("my answer");
+    act(() => current().send("my answer, edited"));
+    expect(current().draft).toBeNull();
+  });
+
+  it("hands an answer refused because a turn runs back as a draft", async () => {
+    const { current, reject } = await setup();
+    act(() => current().send("my answer"));
+    reject("a turn is already running");
+    expect(current().draft?.text).toBe("my answer");
+  });
+
+  it("hands an answer withdrawn while offline back as a draft", async () => {
+    const { current, goOffline } = await setup();
+    goOffline();
+    act(() => current().send("my answer"));
+    act(() => current().cancel());
+    expect(current().draft?.text).toBe("my answer");
+  });
+
+  it("hands an answer lost with a dropped socket back as a draft once reconnected", async () => {
+    const { current, reconnect } = await setup();
+    act(() => current().send("lost"));
+    reconnect();
+    await waitFor(() => expect(current().draft?.text).toBe("lost"));
+  });
+
+  it("keeps no draft once the server stores the answer", async () => {
+    const { current, emit, reconnect, getSession } = await setup([
+      detail(),
+      detail({ events: [{ type: "user-answer", text: "kept", at: AT }], turnRunning: true }),
+    ]);
+    act(() => current().send("kept"));
+    reconnect();
+    await waitFor(() => expect(getSession).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(current().events).toHaveLength(1));
+    expect(current().draft).toBeNull();
+    emit({ type: "error", message: "boom" });
+    expect(current().draft).toBeNull();
+    expect(current().retryText).toBe("kept");
+  });
+
   it("retries the last answer after an error", async () => {
     const { current, sent, emit } = await setup();
     emit({ type: "user-answer", text: "first", at: AT });

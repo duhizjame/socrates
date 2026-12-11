@@ -85,6 +85,8 @@ export function ChatView({ session, dueSkillIds }: ViewProps) {
               onSend={session.send}
               onCancel={session.cancel}
               onRetry={session.retry}
+              draft={session.draft}
+              retryText={session.retryText}
             />
           </div>
         </div>

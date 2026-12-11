@@ -6,6 +6,7 @@ import type {
   StoredEvent,
 } from "@socrates/protocol";
 import { useCallback, useEffect, useMemo, useReducer, useRef } from "preact/hooks";
+import { isSyntheticAnswer } from "./cells.js";
 import { useServices } from "./services.js";
 
 type ErrorEvent = Extract<StoredEvent, { type: "error" }>;
@@ -28,6 +29,12 @@ interface State {
   answerPending: boolean;
   /** Why the server refused the last answer, if it did. */
   rejected: string | null;
+  /** The answer awaiting the server's confirmation (null for a `start`). */
+  pendingText: string | null;
+  /** History length when it was sent: a stored copy of it can only come after. */
+  pendingFrom: number;
+  /** An answer the server never took (rejected, withdrawn or lost), for the composer. */
+  draft: Draft | null;
   /** A GET is in flight: live events are buffered, then replayed against its snapshot. */
   fetching: boolean;
   buffer: EventMessage[];
@@ -40,9 +47,17 @@ type Action =
   | { type: "loaded"; detail: SessionDetail }
   | { type: "load-failed"; missing: boolean; message: string }
   | { type: "message"; message: ServerMessage }
-  | { type: "sent" }
-  /** The pending answer was withdrawn, or the user gave up on it while offline. */
-  | { type: "unlock" };
+  | { type: "sent"; text: string | null }
+  /**
+   * The user gave up on the pending answer: `withdrawn` when it provably never left
+   * (unqueued), else it may yet reach the server and the next load tells.
+   */
+  | { type: "unlock"; withdrawn: boolean };
+
+/** Text handed back to the composer; a new object each time, so it can tell repeats. */
+export interface Draft {
+  text: string;
+}
 
 const initial: State = {
   status: "loading",
@@ -55,6 +70,9 @@ const initial: State = {
   turnRunning: false,
   answerPending: false,
   rejected: null,
+  pendingText: null,
+  pendingFrom: 0,
+  draft: null,
   fetching: true,
   buffer: [],
   resync: false,
@@ -95,12 +113,50 @@ function reduce(state: State, action: Action): State {
         buffer: [],
       };
     case "sent":
-      return { ...state, turnRunning: true, answerPending: true, rejected: null };
-    case "unlock":
-      return { ...state, turnRunning: false, answerPending: false, liveText: "", liveSeq: -1 };
+      return {
+        ...state,
+        turnRunning: true,
+        answerPending: true,
+        rejected: null,
+        pendingText: action.text,
+        pendingFrom: state.events.length,
+        draft: null,
+      };
+    case "unlock": {
+      const next = {
+        ...state,
+        turnRunning: false,
+        answerPending: false,
+        liveText: "",
+        liveSeq: -1,
+      };
+      return action.withdrawn ? returnDraft(next) : next;
+    }
     case "message":
       return onMessage(state, action.message);
   }
+}
+
+/** Hands the pending answer back to the composer: the server never took it. */
+function returnDraft(state: State): State {
+  const { pendingText } = state;
+  return {
+    ...state,
+    pendingText: null,
+    draft: pendingText === null ? state.draft : { text: pendingText },
+  };
+}
+
+/**
+ * An answer no longer awaited (the socket dropped, or the user gave up) that the snapshot
+ * does not hold was lost on the way: hand it back. One the snapshot holds was taken.
+ */
+function settlePending(state: State, events: readonly StoredEvent[]): State {
+  if (state.pendingText === null || state.answerPending) return state;
+  const stored = events
+    .slice(state.pendingFrom)
+    .some((e) => e.type === "user-answer" && e.text === state.pendingText);
+  return stored ? { ...state, pendingText: null } : returnDraft(state);
 }
 
 /**
@@ -125,12 +181,12 @@ function onLoaded(state: State, detail: SessionDetail): State {
     buffer: [],
     resync: false,
   };
-  return state.buffer.reduce(applyEvent, base);
+  return state.buffer.reduce(applyEvent, settlePending(base, detail.events));
 }
 
 function onMessage(state: State, message: ServerMessage): State {
   if (message.type === "rejected") {
-    const next = { ...state, answerPending: false };
+    const next = returnDraft({ ...state, answerPending: false });
     return message.reason === BUSY_REASON
       ? { ...next, turnRunning: true }
       : { ...next, turnRunning: false, rejected: message.reason };
@@ -156,7 +212,7 @@ function applyEvent(state: State, { seq, event }: EventMessage): State {
     // Already in the history (a GET got it first), but still news: a stored answer
     // confirms ours, and ending events are broadcast only once the server has freed the
     // turn, so a late one still unlocks the composer unless a newer turn has begun.
-    if (event.type === "user-answer") return { ...state, answerPending: false };
+    if (event.type === "user-answer") return { ...state, answerPending: false, pendingText: null };
     const newerTurn = state.events.slice(seq + 1).some((e) => e.type === "user-answer");
     if (endsTurn(event) && state.turnRunning && !state.answerPending && !newerTurn) {
       return { ...state, turnRunning: false, liveText: "", liveSeq: -1 };
@@ -173,6 +229,7 @@ function applyEvent(state: State, { seq, event }: EventMessage): State {
     case "user-answer":
       next.turnRunning = true;
       next.answerPending = false;
+      next.pendingText = null;
       next.rejected = null;
       break;
     case "skill-map":
@@ -207,6 +264,15 @@ function lastAnswer(events: readonly StoredEvent[]): string | null {
   return e?.type === "user-answer" ? e.text : null;
 }
 
+/** The learner's own latest answer (never a hidden opening prompt), or null. */
+function lastLearnerAnswer(events: readonly StoredEvent[]): string | null {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i]!;
+    if (e.type === "user-answer" && !isSyntheticAnswer(e, i)) return e.text;
+  }
+  return null;
+}
+
 export interface SessionHandle {
   status: State["status"];
   loadError: string | null;
@@ -216,6 +282,10 @@ export interface SessionHandle {
   liveText: string;
   turnRunning: boolean;
   rejected: string | null;
+  /** An answer the server never took, to put back in the composer. */
+  draft: Draft | null;
+  /** The latest answer the learner gave, for "Edit & retry" after a failed turn. */
+  retryText: string | null;
   /** The error that ended the latest turn (spec §5: offer Retry). */
   error: ErrorEvent | null;
   send(text: string): void;
@@ -276,7 +346,7 @@ export function useSession(id: string): SessionHandle {
       const text = raw.trim();
       if (!text || stateRef.current.turnRunning) return;
       socket.send({ type: "answer", sessionId: id, text });
-      dispatch({ type: "sent" });
+      dispatch({ type: "sent", text });
     },
     [socket, id],
   );
@@ -284,8 +354,8 @@ export function useSession(id: string): SessionHandle {
   // cancel, so unlock at once (the reload after reconnecting re-syncs `turnRunning`); the
   // cancel itself still goes out once connected, in case the server is running the turn.
   const cancel = useCallback(() => {
-    if (socket.unqueue(id)) return dispatch({ type: "unlock" });
-    if (socket.status() !== "open") dispatch({ type: "unlock" });
+    if (socket.unqueue(id)) return dispatch({ type: "unlock", withdrawn: true });
+    if (socket.status() !== "open") dispatch({ type: "unlock", withdrawn: false });
     socket.send({ type: "cancel", sessionId: id });
   }, [socket, id]);
   const retry = useCallback(() => {
@@ -293,10 +363,11 @@ export function useSession(id: string): SessionHandle {
     if (text) return send(text);
     if (stateRef.current.turnRunning) return;
     socket.send({ type: "start", sessionId: id });
-    dispatch({ type: "sent" });
+    dispatch({ type: "sent", text: null });
   }, [send, socket, id]);
 
   const error = useMemo(() => lastTurnError(state.events), [state.events]);
+  const retryText = useMemo(() => lastLearnerAnswer(state.events), [state.events]);
   return {
     status: state.status,
     loadError: state.loadError,
@@ -306,6 +377,8 @@ export function useSession(id: string): SessionHandle {
     liveText: state.liveText,
     turnRunning: state.turnRunning,
     rejected: state.rejected,
+    draft: state.draft,
+    retryText,
     error,
     send,
     cancel,

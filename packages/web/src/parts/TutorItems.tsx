@@ -38,6 +38,23 @@ function MapNote({ map }: { map: SkillMap }) {
   );
 }
 
+type ErrorItem = Extract<CellItem, { type: "error" }>;
+
+/** A turn's error in the history, its `detail` (e.g. the CLI's stderr) collapsed. */
+function ErrorItem({ error }: { error: ErrorItem }) {
+  const text = error.message === "cancelled" ? "Turn cancelled." : `Turn failed: ${error.message}`;
+  if (!error.detail) return <p class="item-error">{text}</p>;
+  return (
+    <div class="item-error">
+      <p>{text}</p>
+      <details>
+        <summary>Details</summary>
+        <pre>{error.detail}</pre>
+      </details>
+    </div>
+  );
+}
+
 /** Groups consecutive tool calls so a burst of them reads as one collapsed line. */
 function groupTools(items: CellItem[]): (CellItem | ToolItem[])[] {
   const out: (CellItem | ToolItem[])[] = [];
@@ -71,11 +88,7 @@ export function TutorItems({
           case "skill-map":
             return <MapNote key={i} map={item.map} />;
           case "error":
-            return (
-              <p key={i} class="item-error">
-                {item.message === "cancelled" ? "Turn cancelled." : `Turn failed: ${item.message}`}
-              </p>
-            );
+            return <ErrorItem key={i} error={item} />;
           default:
             return null;
         }
