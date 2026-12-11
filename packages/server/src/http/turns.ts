@@ -6,8 +6,7 @@ import type {
   TutorEvent,
 } from "@socrates/protocol";
 import type { HarnessAdapter } from "../harness/index.js";
-import { scheduleSkills } from "../review/schedule.js";
-import { writeBackReviewMap } from "../review/writeback.js";
+import { applyCourseMap, writeBackReviewMap } from "../review/writeback.js";
 import type { Store } from "../store/store.js";
 
 export type Broadcast = (message: ServerMessage) => void;
@@ -163,13 +162,7 @@ export class TurnRunner {
    */
   private async applyMap(id: string, kind: Kind, map: SkillMap) {
     const { store, now, log } = this.opts;
-    if (kind === "course") {
-      await Promise.all([
-        store.writeMap(id, map),
-        store.updateReview((state) => ({ ...state, [id]: scheduleSkills(state[id], map, now()) })),
-      ]);
-      return;
-    }
+    if (kind === "course") return applyCourseMap(store, id, map, now());
     const previous = await store.readMap(id);
     const drilled = new Set(previous?.skills.filter((s) => s.focus).map((s) => s.id));
     await Promise.all([

@@ -3,25 +3,17 @@ import { z } from "zod";
 /** Max UTF-8 size of a lesson's HTML (spec §3: html ≤ 200 KB). */
 export const LESSON_HTML_MAX_BYTES = 200 * 1024;
 
+const utf8 = new TextEncoder();
+
 /**
- * True when `text` fits in `maxBytes` of UTF-8. Each UTF-16 code unit is 1–3 UTF-8
- * bytes, so only strings between max/3 and max code units need an exact count.
+ * True when `text` fits in `maxBytes` of UTF-8, counted exactly as `TextEncoder` encodes it
+ * (an unpaired surrogate becomes U+FFFD, 3 bytes). Each UTF-16 code unit is 1–3 UTF-8 bytes,
+ * so only strings between max/3 and max code units need encoding.
  */
 export function fitsUtf8Bytes(text: string, maxBytes: number): boolean {
   if (text.length > maxBytes) return false;
   if (text.length * 3 <= maxBytes) return true;
-  let bytes = 0;
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charCodeAt(i);
-    if (c < 0x80) bytes += 1;
-    else if (c < 0x800) bytes += 2;
-    else if (c >= 0xd800 && c <= 0xdbff) {
-      bytes += 4; // surrogate pair: 2 code units → 4 bytes
-      i++;
-    } else bytes += 3;
-    if (bytes > maxBytes) return false;
-  }
-  return true;
+  return utf8.encode(text).byteLength <= maxBytes;
 }
 const nonEmpty = z.string().trim().min(1);
 const isoDate = z.iso.datetime();

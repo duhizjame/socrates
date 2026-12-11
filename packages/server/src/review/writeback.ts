@@ -4,6 +4,21 @@ import { parseReviewSkillId, reviewSkillId } from "./mixed.js";
 import { scheduleSkills } from "./schedule.js";
 
 /**
+ * Lock key for a course's schedule: held across each update of its map.json together with
+ * its review.json entries, so a course turn and a review write-back cannot interleave (one's
+ * map with the other's schedule).
+ */
+const scheduleLock = (courseId: string) => `schedule:${courseId}`;
+
+/** A course turn's new skill map: stores it and reschedules the course, as one update. */
+export function applyCourseMap(store: Store, id: string, map: SkillMap, now: Date) {
+  return store.exclusive(scheduleLock(id), async () => {
+    await store.writeMap(id, map);
+    await store.updateReview((state) => ({ ...state, [id]: scheduleSkills(state[id], map, now) }));
+  });
+}
+
+/**
  * Writes a mixed review's skill map back to its source courses (spec §4 "Mixed review"):
  * each skill id `"<sessionId>:<skillId>"` names a course skill, whose level is copied into
  * that course's map.json and rescheduled in review.json. Skills in `drilled` (review skill
@@ -45,6 +60,19 @@ async function writeBackCourse(
     log(`review: ${id} is not a course; ${reviewed.size} skill(s) ignored`);
     return;
   }
+  await store.exclusive(scheduleLock(id), () =>
+    writeBackLocked(store, id, reviewed, drilledIds, now, log),
+  );
+}
+
+async function writeBackLocked(
+  store: Store,
+  id: string,
+  reviewed: Map<string, Skill>,
+  drilledIds: ReadonlySet<string>,
+  now: Date,
+  log: (message: string) => void,
+) {
   const map = await store.updateMap(id, (current) => ({
     ...current,
     skills: current.skills.map((s) => {

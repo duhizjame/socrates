@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ClientMessage,
+  fitsUtf8Bytes,
   CreateSessionRequest,
   Lesson,
   LESSON_HTML_MAX_BYTES,
@@ -173,5 +174,32 @@ describe("SessionMeta", () => {
     expect(
       CreateSessionRequest.safeParse({ topic: "SQL", target: 4, contextDir: "  " }).success,
     ).toBe(false);
+  });
+});
+
+describe("fitsUtf8Bytes", () => {
+  const bytes = (s: string) => new TextEncoder().encode(s).byteLength;
+  const max = LESSON_HTML_MAX_BYTES;
+  const pad = (s: string, total: number) => "a".repeat(total - bytes(s)) + s;
+
+  it.each([
+    ["lone high surrogates", "\uD800".repeat(10)],
+    ["a lone high surrogate last", "\uD800"],
+    ["high surrogate before a non-surrogate", "\uD800a\uD800é"],
+    ["lone low surrogates", "\uDC00\uDC00"],
+    ["valid pairs", "😀😀"],
+    ["two-byte chars", "éé"],
+  ])("matches TextEncoder to the byte near the lesson limit: %s", (_, tail) => {
+    for (const total of [max - 1, max, max + 1]) {
+      const text = pad(tail, total);
+      expect(bytes(text)).toBe(total);
+      expect(fitsUtf8Bytes(text, max)).toBe(total <= max);
+    }
+  });
+
+  it("counts unpaired high surrogates as 3 bytes each, not 4 per two code units", () => {
+    const text = "\uD800".repeat(101); // 303 bytes once encoded
+    expect(fitsUtf8Bytes(text, 300)).toBe(false);
+    expect(fitsUtf8Bytes(text, 303)).toBe(true);
   });
 });

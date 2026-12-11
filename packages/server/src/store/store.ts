@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { appendFile, mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, open, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   ReviewState,
@@ -23,8 +23,10 @@ export type NewSession = Pick<SessionMeta, "topic" | "target" | "kind" | "contex
  *
  *   sessions/<id>/meta.json · events.jsonl · map.json,  review.json,  work/<id>/
  *
- * events.jsonl is append-only; JSON documents are replaced via temp file + rename.
- * Writes to the same file are queued so concurrent callers keep their order.
+ * events.jsonl is append-only; JSON documents are replaced via temp file + fsync + rename,
+ * and an unreadable one (0-byte, truncated, invalid) reads as missing, with a warning.
+ * Writes to the same file are queued so concurrent callers keep their order; `exclusive`
+ * serialises multi-file updates (e.g. a course's map.json + its review.json entries).
  *
  * Each stored event has a seq: its 0-based index among the session's valid events (what
  * `readEvents` returns), so clients can tell which live events a snapshot already holds.
@@ -217,12 +219,28 @@ export class Store {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw err;
     }
-    const parsed = schema.safeParse(JSON.parse(text));
+    let json: unknown;
+    try {
+      json = JSON.parse(text);
+    } catch (err) {
+      this.log(`store: ignoring unreadable ${path}: ${(err as Error).message}`);
+      return null;
+    }
+    const parsed = schema.safeParse(json);
     if (!parsed.success) {
       this.log(`store: ignoring invalid ${path}: ${parsed.error.message}`);
       return null;
     }
     return parsed.data;
+  }
+
+  /**
+   * Runs `task` once every earlier `exclusive` task for `key` has settled, so updates that
+   * span several files cannot interleave. Lock keys never collide with the per-file write
+   * queues, so the task may write files freely; it must not re-enter the same key.
+   */
+  exclusive<T>(key: string, task: () => Promise<T>): Promise<T> {
+    return this.queued(`lock:${key}`, task);
   }
 
   /** Runs `task` after every earlier task queued for the same key. */
@@ -252,8 +270,15 @@ function checkId(id: string): string {
   return id;
 }
 
+/** Writes via a temp file flushed to disk before the rename, so a crash leaves old or new. */
 async function writeAtomic(path: string, value: unknown): Promise<void> {
   const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  await writeFile(tmp, JSON.stringify(value, null, 2) + "\n");
+  const file = await open(tmp, "w");
+  try {
+    await file.writeFile(JSON.stringify(value, null, 2) + "\n");
+    await file.sync();
+  } finally {
+    await file.close();
+  }
   await rename(tmp, path);
 }

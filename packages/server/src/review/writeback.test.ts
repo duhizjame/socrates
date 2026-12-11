@@ -2,11 +2,11 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SessionMeta, Skill, SkillMap } from "@socrates/protocol";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Store } from "../store/store.js";
 import { reviewSkillId } from "./mixed.js";
 import { INTERVAL_DAYS } from "./schedule.js";
-import { writeBackReviewMap } from "./writeback.js";
+import { applyCourseMap, writeBackReviewMap } from "./writeback.js";
 
 const DAY = 86_400_000;
 const T0 = new Date("2026-12-01T12:00:00.000Z");
@@ -123,5 +123,30 @@ describe("writeBackReviewMap", () => {
     expect(await store.readReview()).toEqual(before);
     expect((await store.readMap(sql.id))?.skills.map((s) => s.level)).toEqual([2, 3]);
     expect(logs).toHaveLength(4);
+  });
+});
+
+describe("course schedule lock", () => {
+  it("never lets a review write-back interleave with a course turn on the same course", async () => {
+    // The write-back runs while the course turn is between its map.json and review.json.
+    const basics = reviewSkillId(sql.id, "basics");
+    const writeMap = store.writeMap.bind(store);
+    let writeBack: Promise<void> | undefined;
+    vi.spyOn(store, "writeMap").mockImplementation(async (id, map) => {
+      await writeMap(id, map);
+      writeBack ??= write(reviewMap({ id: basics, name: "SELECT basics", level: 5 }), [basics]);
+      await new Promise((r) => setTimeout(r, 30)); // time for an unlocked write-back to finish
+    });
+    await applyCourseMap(
+      store,
+      sql.id,
+      { topic: "SQL", target: 4, skills: [{ id: "basics", name: "SELECT basics", level: 1 }] },
+      NOW,
+    );
+    await writeBack;
+
+    // Whichever ran last, map.json and review.json agree on it.
+    const level = (await store.readMap(sql.id))?.skills.find((s) => s.id === "basics")?.level;
+    expect((await store.readReview())[sql.id]?.basics?.level).toBe(level);
   });
 });

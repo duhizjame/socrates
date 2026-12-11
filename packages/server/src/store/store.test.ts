@@ -1,4 +1,11 @@
-import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SkillMap, StoredEvent } from "@socrates/protocol";
@@ -149,5 +156,75 @@ describe("Store files", () => {
       ),
     );
     expect(Object.keys((await store.readReview()).s ?? {}).sort()).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("Store corrupt JSON", () => {
+  const corruptions = [
+    ["0-byte", ""],
+    ["truncated", '{"id": "x", "top'],
+  ] as const;
+
+  it.each(corruptions)("skips a session with a %s meta.json when listing", async (_, text) => {
+    const good = await store.createSession({ topic: "A", target: 4, kind: "course" });
+    const bad = await store.createSession({ topic: "B", target: 4, kind: "course" });
+    writeFileSync(join(dataDir, "sessions", bad.id, "meta.json"), text);
+    expect((await store.listSessions()).map((s) => s.meta.id)).toEqual([good.id]);
+    expect(await store.getMeta(bad.id)).toBeNull();
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("meta.json"));
+  });
+
+  it.each(corruptions)("lists a session with a %s map.json without its map", async (_, text) => {
+    const meta = await store.createSession({ topic: "A", target: 4, kind: "course" });
+    writeFileSync(join(dataDir, "sessions", meta.id, "map.json"), text);
+    expect(await store.listSessions()).toEqual([{ meta, map: null }]);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("map.json"));
+  });
+
+  it.each(corruptions)("defaults a %s review.json to an empty state", async (_, text) => {
+    writeFileSync(join(dataDir, "review.json"), text);
+    expect(await store.readReview()).toEqual({});
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("review.json"));
+  });
+
+  it("loads JSON written by earlier versions unchanged", async () => {
+    const meta = await store.createSession({ topic: "A", target: 4, kind: "course" });
+    const dir = join(dataDir, "sessions", meta.id);
+    writeFileSync(join(dir, "map.json"), JSON.stringify(map)); // compact, no trailing newline
+    expect(await store.readMap(meta.id)).toEqual(map);
+  });
+});
+
+describe("Store.exclusive", () => {
+  it("runs tasks under one key one at a time, in call order, and other keys freely", async () => {
+    const log: string[] = [];
+    const task = (name: string, ms: number) => async () => {
+      log.push(`${name} start`);
+      await new Promise((r) => setTimeout(r, ms));
+      log.push(`${name} end`);
+      return name;
+    };
+    const results = await Promise.all([
+      store.exclusive("k", task("a", 20)),
+      store.exclusive("k", task("b", 1)),
+      store.exclusive("other", task("c", 1)),
+    ]);
+    expect(results).toEqual(["a", "b", "c"]);
+    expect(log).toEqual(["a start", "c start", "c end", "a end", "b start", "b end"]);
+  });
+
+  it("releases the key when a task fails", async () => {
+    await expect(store.exclusive("k", () => Promise.reject(new Error("boom")))).rejects.toThrow(
+      "boom",
+    );
+    expect(await store.exclusive("k", async () => "next")).toBe("next");
+  });
+
+  it("does not share a queue with file writes of the same name", async () => {
+    // A lock key that happens to equal a file path must not deadlock a write inside it.
+    const { id } = await store.createSession({ topic: "SQL", target: 4, kind: "course" });
+    const path = join(dataDir, "sessions", id, "map.json");
+    await store.exclusive(path, () => store.writeMap(id, map));
+    expect(await store.readMap(id)).toEqual(map);
   });
 });
