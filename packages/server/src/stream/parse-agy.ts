@@ -1,9 +1,5 @@
-import {
-  UI_TOOLS,
-  type TutorEvent,
-  type UiToolInput,
-  type UiToolName,
-} from "@socrates/protocol";
+import { UI_TOOLS, type TutorEvent, type UiToolInput, type UiToolName } from "@socrates/protocol";
+import { cliResultError } from "./result-error.js";
 
 type Log = (message: string) => void;
 
@@ -49,6 +45,7 @@ interface AgyResult {
   conversation_id?: string;
   status?: string;
   response?: string;
+  /** Cumulative over the conversation; the parser times each turn itself. */
   duration_seconds?: number;
   error?: string;
   denied_actions?: AgyDeniedAction[];
@@ -85,11 +82,18 @@ const hasVisibleText = (text: string): boolean =>
  */
 export class AgyStreamParser {
   private readonly pendingText = new Map<number, string>();
+  private readonly startedAt: number;
+  /** Whether an `agent_response` block has emitted visible text this turn. */
+  private emittedText = false;
 
+  /** Create one parser per turn: it times the turn from its construction (`now`, ms). */
   constructor(
     private readonly log: Log = console.warn,
     private readonly resolveUiToolInput?: (name: UiToolName, fallback: unknown) => unknown,
-  ) {}
+    private readonly now: () => number = Date.now,
+  ) {
+    this.startedAt = now();
+  }
 
   parseLine(line: string): AgyParseOutput {
     if (!line.trim()) return { events: [] };
@@ -102,7 +106,9 @@ export class AgyStreamParser {
     }
 
     const conversationId =
-      record.conversation_id ?? record.step_update?.conversation_id ?? record.result?.conversation_id;
+      record.conversation_id ??
+      record.step_update?.conversation_id ??
+      record.result?.conversation_id;
 
     switch (record.event) {
       case "init":
@@ -137,6 +143,7 @@ export class AgyStreamParser {
         const full = this.pendingText.get(idx) ?? "";
         this.pendingText.delete(idx);
         if (hasVisibleText(full)) {
+          this.emittedText = true;
           events.push({ type: "text", text: full });
         }
       }
@@ -184,12 +191,7 @@ export class AgyStreamParser {
 
   private handleResult(res: AgyResult): TutorEvent[] {
     if (res.status && res.status !== "SUCCESS") {
-      return [
-        {
-          type: "error",
-          message: res.error ?? `agy finished with status ${res.status}`,
-        },
-      ];
+      return [cliResultError(res.error ?? `agy finished with status ${res.status}`)];
     }
     if (res.denied_actions?.length && !hasVisibleText(res.response ?? "")) {
       const names = res.denied_actions
@@ -197,15 +199,19 @@ export class AgyStreamParser {
         .filter(Boolean)
         .join(", ");
       return [
-        {
-          type: "error",
-          message: `agy stopped because permission was denied in headless mode (${names || "unknown"})`,
-        },
+        cliResultError(
+          `agy stopped because permission was denied in headless mode (${names || "unknown"})`,
+        ),
       ];
     }
-    const durationMs =
-      typeof res.duration_seconds === "number" ? Math.round(res.duration_seconds * 1000) : undefined;
-    return [{ type: "turn-end", durationMs }];
+    // The final reply may only arrive here, e.g. when no agent_response step reached DONE.
+    const events: TutorEvent[] =
+      !this.emittedText && res.response && hasVisibleText(res.response)
+        ? [{ type: "text", text: res.response }]
+        : [];
+    // agy's duration_seconds covers the whole conversation, not this turn.
+    events.push({ type: "turn-end", durationMs: Math.max(0, this.now() - this.startedAt) });
+    return events;
   }
 
   private uiToolEvent(name: UiToolName, input: unknown): TutorEvent[] {

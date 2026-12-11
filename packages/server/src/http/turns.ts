@@ -8,6 +8,7 @@ import type {
 import type { HarnessAdapter } from "../harness/index.js";
 import { applyCourseMap, writeBackReviewMap } from "../review/writeback.js";
 import type { Store } from "../store/store.js";
+import { isCliResultError } from "../stream/result-error.js";
 
 export type Broadcast = (message: ServerMessage) => void;
 
@@ -32,13 +33,47 @@ interface Turn {
   nextSeq: number;
   /** Ending events (`turn-end` / `error`), stored but held back from broadcast. */
   ending: ServerMessage[];
+  /** Ids of the questions asked this turn: the tutor sometimes repeats a call verbatim. */
+  questionIds: Set<string>;
+  /** Kinds of tutor output the harness produced this turn. */
+  output: Set<StoredEvent["type"]>;
+  /** The harness's own ending event, if it sent one. */
+  end?: TutorEvent;
+}
+
+/** Recorded when a turn ends without anything the learner can read or answer. */
+const EMPTY_TURN: TutorEvent = {
+  type: "error",
+  message: "The tutor finished without a reply. Send your answer again to try again.",
+};
+
+/**
+ * Whether the turn created (or proved) the CLI conversation, so later turns `--resume` it.
+ * A completed turn did; otherwise any tutor output did (it was cancelled, timed out or
+ * crashed mid-conversation), except when the CLI's own `result` reported the error: a
+ * usage-limit or startup failure prints a canned text but leaves no conversation behind,
+ * so only real work (tool calls, UI calls) proves one then.
+ */
+function startedConversation(turn: Turn): boolean {
+  if (turn.end?.type === "turn-end") return true;
+  if (turn.end && isCliResultError(turn.end)) return [...turn.output].some((t) => t !== "text");
+  return turn.output.size > 0;
 }
 
 /**
- * Whether the CLI conversation exists, so the turn must `--resume`: any stored tutor
- * output proves it. Errors alone do not (e.g. the CLI was missing or not logged in).
+ * The same judgement for sessions stored before `cliStarted` existed, from their history:
+ * some turn produced tutor output and did not end in an error other than a cancel. The
+ * error's origin is not stored, so a usage-limit turn (text, then error) does not count.
  */
-const isTutorOutput = (e: StoredEvent) => e.type !== "user-answer" && e.type !== "error";
+function historyStartedConversation(events: readonly StoredEvent[]): boolean {
+  let output = false;
+  for (const e of events) {
+    if (e.type === "turn-end") return true;
+    if (e.type === "error" && output && e.message === "cancelled") return true;
+    output = e.type !== "user-answer" && e.type !== "error";
+  }
+  return output; // the last turn was cut off (crash, shutdown) after tutor output
+}
 
 /**
  * Runs tutor turns (spec §4 "One turn"): one turn per session at a time; every event is
@@ -50,7 +85,7 @@ export class TurnRunner {
     string,
     { controller: AbortController; done: Promise<void> }
   >();
-  /** Sessions known to have a CLI conversation; saves re-reading their history. */
+  /** Sessions known to have a CLI conversation; saves re-reading meta and history. */
   private readonly started = new Set<string>();
 
   constructor(private readonly opts: TurnRunnerOptions) {}
@@ -103,11 +138,19 @@ export class TurnRunner {
   private async run(id: string, meta: SessionMeta, text: string, signal: AbortSignal) {
     const { store, harness, now, log } = this.opts;
     const { kind, contextDir } = meta;
-    const turn: Turn = { id, kind, nextSeq: 0, ending: [] };
+    const turn: Turn = {
+      id,
+      kind,
+      nextSeq: 0,
+      ending: [],
+      questionIds: new Set(),
+      output: new Set(),
+    };
+    let isFirst = true;
     try {
       const at = now().toISOString();
-      const [isFirst] = await Promise.all([
-        this.isFirstTurn(id),
+      [isFirst] = await Promise.all([
+        this.isFirstTurn(meta),
         this.emit(turn, { type: "user-answer", text, at }),
         store.updateMeta(id, { lastActiveAt: at }),
       ]);
@@ -120,7 +163,9 @@ export class TurnRunner {
         isFirst,
         signal,
       });
-      for await (const event of events) await this.emit(turn, event);
+      for await (const event of events) await this.handle(turn, event);
+      const replied = turn.output.has("text") || turn.output.has("question");
+      if (turn.end?.type === "turn-end" && !replied) await this.emit(turn, EMPTY_TURN);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       log(`turn ${id} failed: ${message}`);
@@ -128,12 +173,38 @@ export class TurnRunner {
         log(`turn ${id}: could not record the error: ${String(e)}`),
       );
     }
+    if (!isFirst || startedConversation(turn)) {
+      this.started.add(id);
+      if (!meta.cliStarted) {
+        await store
+          .updateMeta(id, { cliStarted: true })
+          .catch((e: unknown) => log(`turn ${id}: could not record cliStarted: ${String(e)}`));
+      }
+    }
     return turn.ending;
   }
 
-  private async isFirstTurn(id: string): Promise<boolean> {
-    if (this.started.has(id)) return false;
-    return !(await this.opts.store.readEvents(id)).some(isTutorOutput);
+  /** First turn of the CLI conversation: create it rather than `--resume` it. */
+  private async isFirstTurn(meta: SessionMeta): Promise<boolean> {
+    if (meta.cliStarted || this.started.has(meta.id)) return false;
+    return !historyStartedConversation(await this.opts.store.readEvents(meta.id));
+  }
+
+  /** Records what the harness produced, then emits it; a repeated question is dropped. */
+  private async handle(turn: Turn, event: TutorEvent) {
+    if (event.type === "question") {
+      if (turn.questionIds.has(event.question.id)) {
+        this.opts.log(`turn ${turn.id}: dropping repeated question ${event.question.id}`);
+        return;
+      }
+      turn.questionIds.add(event.question.id);
+    }
+    if (event.type === "turn-end" || event.type === "error") {
+      turn.end = event;
+    } else if (event.type !== "text-delta" && event.type !== "user-answer") {
+      turn.output.add(event.type);
+    }
+    await this.emit(turn, event);
   }
 
   /**
@@ -146,7 +217,6 @@ export class TurnRunner {
     const { id } = turn;
     let seq = turn.nextSeq;
     if (event.type !== "text-delta") {
-      if (isTutorOutput(event)) this.started.add(id);
       if (event.type === "skill-map") await this.applyMap(id, turn.kind, event.map);
       seq = await this.opts.store.appendEvent(id, event);
       turn.nextSeq = seq + 1;

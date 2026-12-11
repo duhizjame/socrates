@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AgyStreamParser } from "./parse-agy.js";
+import { isCliResultError } from "./result-error.js";
 
 const line = (o: unknown) => JSON.stringify(o);
 
@@ -176,13 +177,17 @@ describe("AgyStreamParser", () => {
     expect(logs).toHaveLength(1);
 
     expect(
-      p.parseLine(line({ event: "result", result: { status: "SUCCESS", duration_seconds: 2.5 } }))
-        .events,
-    ).toEqual([{ type: "turn-end", durationMs: 2500 }]);
+      p.parseLine(line({ event: "result", result: { status: "SUCCESS", response: "" } })).events,
+    ).toMatchObject([{ type: "turn-end" }]);
 
     expect(
       p.parseLine(line({ event: "result", result: { status: "ERROR", error: "boom" } })).events,
     ).toEqual([{ type: "error", message: "boom" }]);
+    expect(
+      isCliResultError(
+        p.parseLine(line({ event: "result", result: { status: "ERROR", error: "x" } })).events[0]!,
+      ),
+    ).toBe(true);
 
     expect(
       p.parseLine(
@@ -201,5 +206,57 @@ describe("AgyStreamParser", () => {
         message: "agy stopped because permission was denied in headless mode (Bash)",
       },
     ]);
+  });
+
+  it("measures the turn's duration by wall clock, not agy's cumulative duration_seconds", () => {
+    let now = 1_000;
+    const p = new AgyStreamParser(
+      () => {},
+      undefined,
+      () => now,
+    );
+    now = 3_500;
+    expect(
+      p.parseLine(line({ event: "result", result: { status: "SUCCESS", duration_seconds: 600 } }))
+        .events,
+    ).toEqual([{ type: "turn-end", durationMs: 2_500 }]);
+  });
+
+  it("emits result.response as text when no agent_response block emitted any", () => {
+    const p = new AgyStreamParser(
+      () => {},
+      undefined,
+      () => 0,
+    );
+    expect(
+      p.parseLine(
+        line({ event: "result", result: { status: "SUCCESS", response: "Here is my answer." } }),
+      ).events,
+    ).toEqual([
+      { type: "text", text: "Here is my answer." },
+      { type: "turn-end", durationMs: 0 },
+    ]);
+  });
+
+  it("does not repeat result.response when an agent_response already emitted text", () => {
+    const p = new AgyStreamParser(
+      () => {},
+      undefined,
+      () => 0,
+    );
+    p.parseLine(
+      line({
+        event: "step_update",
+        step_update: {
+          step_index: 1,
+          state: "DONE",
+          step_type: "agent_response",
+          text_delta: "Hi",
+        },
+      }),
+    );
+    expect(
+      p.parseLine(line({ event: "result", result: { status: "SUCCESS", response: "Hi" } })).events,
+    ).toEqual([{ type: "turn-end", durationMs: 0 }]);
   });
 });

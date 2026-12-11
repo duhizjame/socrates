@@ -140,6 +140,11 @@ export const SessionMeta = z.object({
   createdAt: isoDate,
   lastActiveAt: isoDate,
   status: z.enum(["active", "mastered"]),
+  /**
+   * The CLI conversation exists, so later turns resume it. Absent in sessions stored before
+   * it was added; the server then infers it from the history.
+   */
+  cliStarted: z.boolean().optional(),
 });
 export type SessionMeta = z.infer<typeof SessionMeta>;
 

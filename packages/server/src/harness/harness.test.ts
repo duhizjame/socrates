@@ -121,7 +121,7 @@ describe("ClaudeCliAdapter", () => {
   it("does not add a second error when the stream already reported one", async () => {
     const events = await collect(adapter({ FAKE_CLAUDE_MODE: "error-result" }), turn());
     expect(events).toEqual([
-      { type: "error", message: "error_during_execution", detail: "API overloaded" },
+      { type: "error", message: "API overloaded", detail: "error_during_execution" },
     ]);
   });
 

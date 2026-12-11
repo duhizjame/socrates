@@ -161,6 +161,7 @@ describe("SessionMeta", () => {
       contextDir: "/tmp/repo",
     });
     expect(SessionMeta.safeParse({ ...meta, contextDir: "   " }).success).toBe(false);
+    expect(SessionMeta.parse({ ...meta, cliStarted: true })).toEqual({ ...meta, cliStarted: true });
   });
 
   it("validates CreateSessionRequest with optional contextDir", () => {

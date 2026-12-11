@@ -5,6 +5,7 @@ import {
   type UiToolInput,
   type UiToolName,
 } from "@socrates/protocol";
+import { cliResultError } from "./result-error.js";
 
 type Log = (message: string) => void;
 
@@ -24,6 +25,7 @@ interface StreamRecord {
   message?: { content?: ContentBlock[] };
   is_error?: boolean;
   result?: unknown;
+  errors?: unknown;
   total_cost_usd?: number;
   duration_ms?: number;
 }
@@ -66,14 +68,23 @@ export function parseLine(line: string, log: Log = console.warn): TutorEvent[] {
     case "assistant":
       return (record.message?.content ?? []).flatMap((block) => blockEvents(block, log));
     case "result":
-      if (record.is_error) {
-        const detail = typeof record.result === "string" ? record.result : undefined;
-        return [{ type: "error", message: record.subtype ?? "error", ...(detail && { detail }) }];
-      }
+      if (record.is_error) return [resultError(record)];
       return [{ type: "turn-end", costUsd: record.total_cost_usd, durationMs: record.duration_ms }];
     default:
       return [];
   }
+}
+
+/**
+ * An error result says what went wrong in `result` (e.g. "You've hit your 5-hour limit"),
+ * or else in `errors`; `subtype` can be a misleading "success" and is kept only as detail.
+ */
+function resultError(record: StreamRecord): TutorEvent {
+  const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+  const errors = Array.isArray(record.errors) ? record.errors.map(text).filter(Boolean) : [];
+  const subtype = record.subtype && record.subtype !== "success" ? record.subtype : undefined;
+  const message = text(record.result) || errors.join("\n");
+  return message ? cliResultError(message, subtype) : cliResultError(subtype ?? "error");
 }
 
 function blockEvents(block: ContentBlock, log: Log): TutorEvent[] {

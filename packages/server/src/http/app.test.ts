@@ -416,6 +416,121 @@ describe("turn pipeline over ws", () => {
   });
 });
 
+describe("turn outcomes", () => {
+  /** Runs one answer to its ending and returns the stored history afterwards. */
+  async function runAnswer(id: string, text = "hi") {
+    const client = await connect();
+    const endings = () =>
+      client.messages.filter(
+        (m) => m.type === "event" && (m.event.type === "turn-end" || m.event.type === "error"),
+      ).length;
+    const before = endings();
+    client.send({ type: "answer", sessionId: id, text });
+    // Ending events are broadcast once the turn has released its session.
+    await waitUntil(() => endings() > before);
+    client.ws.close();
+    return { client, detail: await getSession(id) };
+  }
+
+  it("does not mark the CLI conversation started when the turn fails on a usage-limit result", async () => {
+    await app.close();
+    await start(["error-usage-limit", "answer-plain"]);
+    const meta = await createSession();
+    const { detail } = await runAnswer(meta.id);
+    expect(detail.events.at(-1)).toEqual({
+      type: "error",
+      message: "You've hit your 5-hour limit · resets 12am (Europe/Belgrade)",
+    });
+    expect(detail.meta.cliStarted).toBeUndefined();
+
+    await runAnswer(meta.id, "again");
+    expect(harness.calls.map((c) => c.isFirst)).toEqual([true, true]);
+    expect((await getSession(meta.id)).meta.cliStarted).toBe(true);
+  });
+
+  it("persists cliStarted once a turn completes, so a restarted server resumes", async () => {
+    const meta = await createSession();
+    await runAnswer(meta.id);
+    expect((await store.getMeta(meta.id))?.cliStarted).toBe(true);
+
+    // A new server (fresh TurnRunner) over the same data dir resumes the conversation.
+    await app.close();
+    harness = new FakeHarness([fixture("answer-plain")]);
+    app = await buildApp({ store, harness, now: () => clock, logger: false });
+    await app.ready();
+    await runAnswer(meta.id, "next");
+    expect(harness.calls[0]?.isFirst).toBe(false);
+  });
+
+  it("marks a turn cancelled after tutor output as started (the CLI conversation exists)", async () => {
+    await app.close();
+    await start(["diagnostic-first-turn", "answer-plain"], 5);
+    const meta = await createSession();
+    const client = await connect();
+    client.send({ type: "answer", sessionId: meta.id, text: "first" });
+    await client.waitFor(isEvent(meta.id, "tool-activity"));
+    client.send({ type: "cancel", sessionId: meta.id });
+    await client.waitFor(isEvent(meta.id, "error"));
+    await waitUntil(() => harness.calls.length === 1);
+    expect((await store.getMeta(meta.id))?.cliStarted).toBe(true);
+  });
+
+  it("reads legacy sessions without cliStarted from their history", async () => {
+    await app.close();
+    await start(["answer-plain"]);
+    const poisoned = await createSession();
+    for (const event of [
+      { type: "user-answer", text: "Teach me", at: NOW.toISOString() },
+      { type: "text", text: "You've hit your 5-hour limit" },
+      { type: "error", message: "success", detail: "You've hit your 5-hour limit" },
+    ] as const) {
+      await store.appendEvent(poisoned.id, event);
+    }
+    const healthy = await createSession();
+    for (const event of [
+      { type: "user-answer", text: "Teach me", at: NOW.toISOString() },
+      { type: "text", text: "Hello" },
+      { type: "turn-end" },
+    ] as const) {
+      await store.appendEvent(healthy.id, event);
+    }
+    await runAnswer(poisoned.id);
+    await runAnswer(healthy.id);
+    expect(harness.calls.map((c) => [c.sessionId, c.isFirst])).toEqual([
+      [poisoned.id, true],
+      [healthy.id, false],
+    ]);
+  });
+
+  it("ends a turn that produced neither text nor a question with a retryable error", async () => {
+    await app.close();
+    await start(["answer-tool-only"]);
+    const meta = await createSession();
+    const { client, detail } = await runAnswer(meta.id);
+    expect(detail.events.map((e) => e.type)).toEqual([
+      "user-answer",
+      "tool-activity",
+      "turn-end",
+      "error",
+    ]);
+    expect(detail.events.at(-1)).toMatchObject({
+      type: "error",
+      message: expect.stringMatching(/without a reply.*try again/i),
+    });
+    expect(eventTypes(client.messages, meta.id).slice(-2)).toEqual(["turn-end", "error"]);
+  });
+
+  it("stores and broadcasts a question repeated with the same id only once", async () => {
+    await app.close();
+    await start(["answer-duplicate-question"]);
+    const meta = await createSession();
+    const { client, detail } = await runAnswer(meta.id);
+    expect(detail.events.filter((e) => e.type === "question")).toHaveLength(1);
+    expect(eventTypes(client.messages, meta.id).filter((t) => t === "question")).toHaveLength(1);
+    expect(detail.nextSeq).toBe(detail.events.length);
+  });
+});
+
 describe("POST /api/reviews", () => {
   /** A course placed on a map, with `review.json` entries due at `dueAt`. */
   async function seedCourse(topic: string, dueAt: string) {

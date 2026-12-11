@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import type { TutorEvent } from "@socrates/protocol";
 import { describe, expect, it, vi } from "vitest";
 import { parseLine } from "./parse.js";
+import { isCliResultError } from "./result-error.js";
 
 const FIXTURES = new URL("../../../../fixtures/", import.meta.url);
 
@@ -131,5 +132,44 @@ describe("parseLine edge cases", () => {
       duration_ms: 5,
     });
     expect(parseLine(line)).toEqual([{ type: "error", message: "error_max_turns" }]);
+  });
+
+  it("reports an error result by its result text, never by its subtype", () => {
+    const events = parseFixture("error-usage-limit");
+    const error = events.at(-1);
+    expect(error).toEqual({
+      type: "error",
+      message: "You've hit your 5-hour limit · resets 12am (Europe/Belgrade)",
+    });
+    expect(JSON.stringify(error)).not.toContain("success");
+    expect(error && isCliResultError(error)).toBe(true);
+  });
+
+  it("keeps a non-success subtype as the detail of an error result", () => {
+    const line = JSON.stringify({
+      type: "result",
+      subtype: "error_during_execution",
+      is_error: true,
+      result: "API overloaded",
+    });
+    expect(parseLine(line)).toEqual([
+      { type: "error", message: "API overloaded", detail: "error_during_execution" },
+    ]);
+  });
+
+  it("falls back to the errors list when an error result has no text", () => {
+    const line = JSON.stringify({
+      type: "result",
+      subtype: "error_during_execution",
+      is_error: true,
+      errors: ["No conversation found with session ID: abc"],
+    });
+    expect(parseLine(line)).toEqual([
+      {
+        type: "error",
+        message: "No conversation found with session ID: abc",
+        detail: "error_during_execution",
+      },
+    ]);
   });
 });
