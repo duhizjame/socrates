@@ -73,6 +73,48 @@ describe("Store events", () => {
     expect(await store.readEvents(id)).toEqual(events);
   });
 
+  it("returns each appended event's seq, its index among the stored events", async () => {
+    const { id } = await store.createSession({ topic: "SQL", target: 4, kind: "course" });
+    const seqs = await Promise.all(
+      ["a", "b", "c"].map((text) => store.appendEvent(id, { type: "text", text })),
+    );
+    expect(seqs).toEqual([0, 1, 2]);
+    expect(await store.readEventSnapshot(id)).toMatchObject({ nextSeq: 3 });
+
+    // A fresh store (e.g. after a restart) continues the numbering, skipping corrupt lines.
+    appendFileSync(join(dataDir, "sessions", id, "events.jsonl"), "garbage\n");
+    const reopened = new Store(dataDir, log);
+    expect(await reopened.appendEvent(id, { type: "text", text: "d" })).toBe(3);
+    const { events, nextSeq } = await reopened.readEventSnapshot(id);
+    expect(nextSeq).toBe(4);
+    expect(events.map((e) => (e.type === "text" ? e.text : e.type))).toEqual(["a", "b", "c", "d"]);
+  });
+
+  it("does not glue a new event onto a torn last line", async () => {
+    const { id } = await store.createSession({ topic: "SQL", target: 4, kind: "course" });
+    await store.appendEvent(id, { type: "text", text: "one" });
+    appendFileSync(join(dataDir, "sessions", id, "events.jsonl"), '{"type":"te');
+    const reopened = new Store(dataDir, log);
+    expect(await reopened.appendEvent(id, { type: "text", text: "two" })).toBe(1);
+    expect(await reopened.readEvents(id)).toEqual([
+      { type: "text", text: "one" },
+      { type: "text", text: "two" },
+    ]);
+  });
+
+  it("runs the snapshot capture with no append in between", async () => {
+    const { id } = await store.createSession({ topic: "SQL", target: 4, kind: "course" });
+    const appending = store.appendEvent(id, { type: "text", text: "a" });
+    const snap = store.readEventSnapshot(id, () => "captured");
+    const later = store.appendEvent(id, { type: "text", text: "b" });
+    expect(await snap).toEqual({
+      events: [{ type: "text", text: "a" }],
+      nextSeq: 1,
+      captured: "captured",
+    });
+    await Promise.all([appending, later]);
+  });
+
   it("skips corrupt and invalid lines and logs them", async () => {
     const { id } = await store.createSession({ topic: "SQL", target: 4, kind: "course" });
     await store.appendEvent(id, { type: "text", text: "one" });

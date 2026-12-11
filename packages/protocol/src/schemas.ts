@@ -110,8 +110,21 @@ export const ClientMessage = z.discriminatedUnion("type", [
 ]);
 export type ClientMessage = z.infer<typeof ClientMessage>;
 
+/** A session event's position: its 0-based index among the session's stored events. */
+export const Seq = z.number().int().nonnegative();
+
 export const ServerMessage = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("event"), sessionId: nonEmpty, event: TutorEvent }),
+  z.object({
+    type: z.literal("event"),
+    sessionId: nonEmpty,
+    /**
+     * Stored events: their index in the session's history (`SessionDetail.events`).
+     * `text-delta`: the seq the next stored event will get, i.e. the event (normally the
+     * `text`) that completes the streamed block, unless the turn ends first.
+     */
+    seq: Seq,
+    event: TutorEvent,
+  }),
   z.object({ type: z.literal("rejected"), sessionId: nonEmpty, reason: z.string() }),
 ]);
 export type ServerMessage = z.infer<typeof ServerMessage>;
@@ -162,6 +175,9 @@ export interface SessionSummary {
 
 export interface SessionDetail extends SessionSummary {
   events: StoredEvent[];
+  /** Seq of the next stored event (= `events.length`); live events from it on are new. */
+  nextSeq: number;
+  /** Whether a turn was running when `events` was read (one consistent snapshot). */
   turnRunning: boolean;
 }
 

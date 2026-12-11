@@ -134,8 +134,13 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     const { id } = req.params;
     const meta = await store.findMeta(id);
     if (!meta) return reply.code(404).send({ error: "unknown session" });
-    const [map, events] = await Promise.all([store.readMap(id), store.readEvents(id)]);
-    return { meta, map, events, turnRunning: turns.isRunning(id) } satisfies SessionDetail;
+    // One snapshot of the history and the turn lock; then the map, which is written before
+    // its skill-map event is stored, so it is at least as new as the history.
+    const { events, nextSeq, captured } = await store.readEventSnapshot(id, () =>
+      turns.isRunning(id),
+    );
+    const map = await store.readMap(id);
+    return { meta, map, events, nextSeq, turnRunning: captured } satisfies SessionDetail;
   });
 
   const due = async () => {

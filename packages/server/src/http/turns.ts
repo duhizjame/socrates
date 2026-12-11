@@ -25,6 +25,16 @@ export type Rejection = "unknown session" | "a turn is already running";
 
 type Kind = SessionMeta["kind"];
 
+/** One running turn's bookkeeping. */
+interface Turn {
+  id: string;
+  kind: Kind;
+  /** Seq the next stored event gets, carried by `text-delta`s; known once the answer is stored. */
+  nextSeq: number;
+  /** Ending events (`turn-end` / `error`), stored but held back from broadcast. */
+  ending: ServerMessage[];
+}
+
 /**
  * Whether the CLI conversation exists, so the turn must `--resume`: any stored tutor
  * output proves it. Errors alone do not (e.g. the CLI was missing or not logged in).
@@ -70,7 +80,7 @@ export class TurnRunner {
     void this.run(sessionId, meta, text, controller.signal).then((ending) => {
       // Free the session before clients hear the turn ended, so they can answer at once.
       unlock();
-      for (const event of ending) this.broadcast(sessionId, event);
+      for (const message of ending) this.opts.broadcast(message);
     });
     return null;
   }
@@ -94,12 +104,12 @@ export class TurnRunner {
   private async run(id: string, meta: SessionMeta, text: string, signal: AbortSignal) {
     const { store, harness, now, log } = this.opts;
     const { kind, contextDir } = meta;
-    const ending: TutorEvent[] = [];
+    const turn: Turn = { id, kind, nextSeq: 0, ending: [] };
     try {
       const at = now().toISOString();
       const [isFirst] = await Promise.all([
         this.isFirstTurn(id),
-        this.emit(id, kind, { type: "user-answer", text, at }, ending),
+        this.emit(turn, { type: "user-answer", text, at }),
         store.updateMeta(id, { lastActiveAt: at }),
       ]);
 
@@ -111,15 +121,15 @@ export class TurnRunner {
         isFirst,
         signal,
       });
-      for await (const event of events) await this.emit(id, kind, event, ending);
+      for await (const event of events) await this.emit(turn, event);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       log(`turn ${id} failed: ${message}`);
-      await this.emit(id, kind, { type: "error", message }, ending).catch((e: unknown) =>
+      await this.emit(turn, { type: "error", message }).catch((e: unknown) =>
         log(`turn ${id}: could not record the error: ${String(e)}`),
       );
     }
-    return ending;
+    return turn.ending;
   }
 
   private async isFirstTurn(id: string): Promise<boolean> {
@@ -128,21 +138,23 @@ export class TurnRunner {
   }
 
   /**
-   * Persists the event, then broadcasts it, so a client that sees `turn-end` can reload a
-   * complete history. Ending events are collected into `ending` instead of broadcast.
+   * Persists the event, then broadcasts it with its seq, so a client that sees an event
+   * can rely on a later `GET` holding it. A skill map is applied before its event is
+   * stored, so map.json is never older than a history that contains the map. Ending events
+   * are collected into `turn.ending` instead of broadcast.
    */
-  private async emit(id: string, kind: Kind, event: TutorEvent, ending: TutorEvent[]) {
+  private async emit(turn: Turn, event: TutorEvent) {
+    const { id } = turn;
+    let seq = turn.nextSeq;
     if (event.type !== "text-delta") {
       if (isTutorOutput(event)) this.started.add(id);
-      await this.opts.store.appendEvent(id, event);
-      if (event.type === "skill-map") await this.applyMap(id, kind, event.map);
+      if (event.type === "skill-map") await this.applyMap(id, turn.kind, event.map);
+      seq = await this.opts.store.appendEvent(id, event);
+      turn.nextSeq = seq + 1;
     }
-    if (event.type === "turn-end" || event.type === "error") ending.push(event);
-    else this.broadcast(id, event);
-  }
-
-  private broadcast(sessionId: string, event: TutorEvent) {
-    this.opts.broadcast({ type: "event", sessionId, event });
+    const message: ServerMessage = { type: "event", sessionId: id, seq, event };
+    if (event.type === "turn-end" || event.type === "error") turn.ending.push(message);
+    else this.opts.broadcast(message);
   }
 
   /**

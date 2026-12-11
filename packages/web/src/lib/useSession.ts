@@ -9,27 +9,30 @@ import { useCallback, useEffect, useMemo, useReducer, useRef } from "preact/hook
 import { useServices } from "./services.js";
 
 type ErrorEvent = Extract<StoredEvent, { type: "error" }>;
+type EventMessage = Extract<ServerMessage, { type: "event" }>;
 
 interface State {
   status: "loading" | "ready" | "missing" | "failed";
   loadError: string | null;
   meta: SessionMeta | null;
   map: SkillMap | null;
+  /** The stored history; an event's index is its seq. */
   events: StoredEvent[];
   /** Text of the assistant block being streamed (`text-delta`s since the last `text`). */
   liveText: string;
+  /** Seq of the first delta in `liveText` (-1 when empty). */
+  liveSeq: number;
   /** A turn runs, or an answer was sent and the server has not confirmed or rejected it. */
   turnRunning: boolean;
+  /** An answer was sent and the server has not yet stored or rejected it. */
+  answerPending: boolean;
   /** Why the server refused the last answer, if it did. */
   rejected: string | null;
-  /** A GET is in flight; ws events meanwhile may or may not be in its result. */
+  /** A GET is in flight: live events are buffered, then replayed against its snapshot. */
   fetching: boolean;
-  /** Events arrived during the fetch ... */
-  stale: boolean;
-  /** ... and one of them ended the turn. */
-  endedWhileFetching: boolean;
-  /** When to re-read the session to reconcile what the ws delivered during a fetch. */
-  resync: "no" | "after-turn" | "now";
+  buffer: EventMessage[];
+  /** A live event showed that some were missed (e.g. while offline): re-read the session. */
+  resync: boolean;
 }
 
 type Action =
@@ -46,79 +49,119 @@ const initial: State = {
   map: null,
   events: [],
   liveText: "",
+  liveSeq: -1,
   turnRunning: false,
+  answerPending: false,
   rejected: null,
   fetching: true,
-  stale: false,
-  endedWhileFetching: false,
-  resync: "no",
+  buffer: [],
+  resync: false,
 };
 
 const BUSY_REASON = "a turn is already running";
 
+const endsTurn = (e: { type: string }) => e.type === "turn-end" || e.type === "error";
+/** Events after which streamed text is complete: the block's `text`, or the turn's end. */
+const endsLiveText = (e: StoredEvent) => e.type === "text" || endsTurn(e);
+
+/** Index of the latest event that completed a streamed block, or -1. */
+function lastLiveTextEnd(events: readonly StoredEvent[]): number {
+  for (let i = events.length - 1; i >= 0; i--) if (endsLiveText(events[i]!)) return i;
+  return -1;
+}
+
 function reduce(state: State, action: Action): State {
   switch (action.type) {
     case "fetch":
-      return { ...state, fetching: true, stale: false, endedWhileFetching: false, resync: "no" };
-    case "loaded": {
-      const { detail } = action;
-      // Server events are persisted before they are broadcast, so once the turn has ended
-      // the GET result is complete; while it runs, re-read after it ends.
-      const resync =
-        state.stale && detail.turnRunning
-          ? state.endedWhileFetching
-            ? "now"
-            : "after-turn"
-          : "no";
-      return {
-        ...state,
-        status: "ready",
-        loadError: null,
-        meta: detail.meta,
-        map: detail.map,
-        events: detail.events,
-        liveText: detail.turnRunning ? state.liveText : "",
-        turnRunning: detail.turnRunning,
-        fetching: false,
-        stale: false,
-        endedWhileFetching: false,
-        resync,
-      };
-    }
+      // Keep the buffer: whichever GET lands last replays it against its own snapshot.
+      return { ...state, fetching: true, resync: false };
+    case "loaded":
+      return onLoaded(state, action.detail);
     case "load-failed":
       return {
         ...state,
         status: action.missing ? "missing" : "failed",
         loadError: action.message,
         fetching: false,
+        buffer: [],
       };
     case "sent":
-      return { ...state, turnRunning: true, rejected: null };
+      return { ...state, turnRunning: true, answerPending: true, rejected: null };
     case "message":
       return onMessage(state, action.message);
   }
 }
 
+/**
+ * Takes the snapshot, keeps the streamed text only if the snapshot has not completed it,
+ * then replays the events buffered during the GET: those the snapshot holds (seq below
+ * `nextSeq`) are skipped, the rest applied, so nothing is lost or shown twice.
+ */
+function onLoaded(state: State, detail: SessionDetail): State {
+  const keepLive =
+    detail.turnRunning && state.liveText !== "" && state.liveSeq > lastLiveTextEnd(detail.events);
+  const base: State = {
+    ...state,
+    status: "ready",
+    loadError: null,
+    meta: detail.meta,
+    map: detail.map,
+    events: detail.events,
+    liveText: keepLive ? state.liveText : "",
+    liveSeq: keepLive ? state.liveSeq : -1,
+    turnRunning: detail.turnRunning || state.answerPending,
+    fetching: false,
+    buffer: [],
+    resync: false,
+  };
+  return state.buffer.reduce(applyEvent, base);
+}
+
 function onMessage(state: State, message: ServerMessage): State {
   if (message.type === "rejected") {
+    const next = { ...state, answerPending: false };
     return message.reason === BUSY_REASON
-      ? { ...state, turnRunning: true }
-      : { ...state, turnRunning: false, rejected: message.reason };
+      ? { ...next, turnRunning: true }
+      : { ...next, turnRunning: false, rejected: message.reason };
   }
-  const { event } = message;
-  const ends = event.type === "turn-end" || event.type === "error";
-  if (state.fetching) {
-    return { ...state, stale: true, endedWhileFetching: state.endedWhileFetching || ends };
+  if (state.fetching) return { ...state, buffer: [...state.buffer, message] };
+  return applyEvent(state, message);
+}
+
+/** Applies one live event by its seq: known ones are skipped, a gap asks for a reload. */
+function applyEvent(state: State, { seq, event }: EventMessage): State {
+  const known = state.events.length;
+  if (seq > known) return { ...state, resync: true };
+  if (event.type === "text-delta") {
+    // A delta whose block the history already completed is stale.
+    if (seq <= lastLiveTextEnd(state.events)) return state;
+    return {
+      ...state,
+      liveText: state.liveText + event.text,
+      liveSeq: state.liveText ? state.liveSeq : seq,
+    };
   }
-  if (event.type === "text-delta") return { ...state, liveText: state.liveText + event.text };
+  if (seq < known) {
+    // Already in the history (a GET got it first), but still news: a stored answer
+    // confirms ours, and ending events are broadcast only once the server has freed the
+    // turn, so a late one still unlocks the composer unless a newer turn has begun.
+    if (event.type === "user-answer") return { ...state, answerPending: false };
+    const newerTurn = state.events.slice(seq + 1).some((e) => e.type === "user-answer");
+    if (endsTurn(event) && state.turnRunning && !state.answerPending && !newerTurn) {
+      return { ...state, turnRunning: false, liveText: "", liveSeq: -1 };
+    }
+    return state;
+  }
 
   const next: State = { ...state, events: [...state.events, event] };
   switch (event.type) {
     case "text":
       next.liveText = "";
+      next.liveSeq = -1;
       break;
     case "user-answer":
       next.turnRunning = true;
+      next.answerPending = false;
       next.rejected = null;
       break;
     case "skill-map":
@@ -126,9 +169,9 @@ function onMessage(state: State, message: ServerMessage): State {
       break;
     case "turn-end":
     case "error":
-      next.turnRunning = false;
+      next.turnRunning = next.answerPending;
       next.liveText = "";
-      if (state.resync === "after-turn") next.resync = "now";
+      next.liveSeq = -1;
       break;
   }
   return next;
@@ -170,8 +213,9 @@ export interface SessionHandle {
 }
 
 /**
- * One session: loads `GET /api/sessions/:id`, merges its live ws events, tracks whether a
- * turn runs and streams `text-delta`s into `liveText`.
+ * One session: loads `GET /api/sessions/:id`, merges its live ws events by seq (buffering
+ * those that arrive during a load), tracks whether a turn runs and streams `text-delta`s
+ * into `liveText`.
  */
 export function useSession(id: string): SessionHandle {
   const { api, socket } = useServices();
@@ -179,11 +223,16 @@ export function useSession(id: string): SessionHandle {
   const stateRef = useRef(state);
   stateRef.current = state;
 
+  // Only the latest GET counts: an older one resolving late would roll the history back.
+  const latestLoad = useRef(0);
   const load = useCallback(() => {
+    const request = ++latestLoad.current;
+    const current = () => request === latestLoad.current;
     dispatch({ type: "fetch" });
     api.getSession(id).then(
-      (detail) => dispatch({ type: "loaded", detail }),
+      (detail) => current() && dispatch({ type: "loaded", detail }),
       (err: unknown) =>
+        current() &&
         dispatch({
           type: "load-failed",
           missing: hasStatus404(err),
@@ -201,7 +250,7 @@ export function useSession(id: string): SessionHandle {
   }, [socket, id, load]);
 
   useEffect(() => {
-    if (state.resync === "now") load();
+    if (state.resync) load();
   }, [state.resync, load]);
 
   const send = useCallback(

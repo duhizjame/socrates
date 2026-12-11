@@ -35,6 +35,7 @@ function detail(over: Partial<SessionDetail> = {}): SessionDetail {
     events: [],
     turnRunning: false,
     ...over,
+    nextSeq: over.nextSeq ?? over.events?.length ?? 0,
   };
 }
 
@@ -54,12 +55,19 @@ function mockSocket() {
       };
     },
   };
+  /** Next stored-event seq the fake server will assign (deltas carry it unchanged). */
+  let seq = 0;
+  const deliver = (message: ServerMessage) => listeners.forEach((l) => l(message));
   const emit = (event: TutorEvent, sessionId = ID) =>
-    act(() => listeners.forEach((l) => l({ type: "event", sessionId, event })));
+    act(() => {
+      deliver({ type: "event", sessionId, seq, event });
+      if (event.type !== "text-delta") seq++;
+    });
+  const setSeq = (n: number) => void (seq = n);
   const reject = (reason: string) =>
     act(() => listeners.forEach((l) => l({ type: "rejected", sessionId: ID, reason })));
   const reconnect = () => act(() => reconnects.forEach((r) => r()));
-  return { socket, sent, emit, reject, reconnect, listeners };
+  return { socket, sent, emit, deliver, setSeq, reject, reconnect, listeners };
 }
 
 function mockApi(...details: SessionDetail[]) {
@@ -72,6 +80,7 @@ function mockApi(...details: SessionDetail[]) {
 
 async function setup(details: SessionDetail[] = [detail()]) {
   const sock = mockSocket();
+  sock.setSeq(details[0]?.nextSeq ?? 0);
   const { api, getSession } = mockApi(...details);
   const wrapper = ({ children }: { children?: ComponentChildren }) => (
     <ServicesProvider value={{ api, socket: sock.socket }}>{children}</ServicesProvider>
@@ -191,21 +200,13 @@ describe("useSession", () => {
     expect(current().error).toBeNull();
   });
 
-  it("reloads from the server after the turn if events arrived while loading", async () => {
+  /** Renders the hook with a GET the test resolves by hand, so ws events can race it. */
+  async function setupPending() {
     const sock = mockSocket();
-    let resolveFirst!: (d: SessionDetail) => void;
-    const getSession = vi
-      .fn<Api["getSession"]>()
-      .mockReturnValueOnce(new Promise((r) => (resolveFirst = r)))
-      .mockResolvedValue(
-        detail({
-          events: [
-            { type: "user-answer", text: "go", at: AT },
-            { type: "text", text: "both" },
-            { type: "turn-end" },
-          ],
-        }),
-      );
+    const pending: Array<(d: SessionDetail) => void> = [];
+    const getSession = vi.fn<Api["getSession"]>(
+      () => new Promise<SessionDetail>((r) => pending.push(r)),
+    );
     const wrapper = ({ children }: { children?: ComponentChildren }) => (
       <ServicesProvider value={{ api: { getSession } as unknown as Api, socket: sock.socket }}>
         {children}
@@ -213,13 +214,99 @@ describe("useSession", () => {
     );
     const hook = renderHook(() => useSession(ID), { wrapper });
     await waitFor(() => expect(sock.listeners.size).toBe(1));
-    sock.emit({ type: "text", text: "both" }); // may or may not be in the first GET
-    await act(async () => resolveFirst(detail({ turnRunning: true })));
-    expect(hook.result.current.status).toBe("ready");
-    sock.emit({ type: "turn-end" });
+    const resolve = (i: number, d: SessionDetail) => act(async () => pending[i]!(d));
+    return { ...sock, getSession, hook, resolve, current: () => hook.result.current };
+  }
+
+  const answer = { type: "user-answer", text: "go", at: AT } as const;
+  const question = {
+    type: "question",
+    question: { id: "q", kind: "open", prompt: "Why?" },
+  } as const;
+
+  it("replays mid-turn events that arrived while the GET was in flight", async () => {
+    const { current, emit, setSeq, resolve, getSession } = await setupPending();
+    setSeq(1); // the snapshot holds the answer; the server goes on emitting from seq 1
+    emit({ type: "skill-map", map });
+    emit({ type: "text-delta", text: "Hel" });
+    emit({ type: "text-delta", text: "lo" });
+    await resolve(0, detail({ events: [answer], turnRunning: true }));
+    expect(current().events).toEqual([answer, { type: "skill-map", map }]);
+    expect(current().map).toEqual(map);
+    expect(current().liveText).toBe("Hello");
+    expect(current().turnRunning).toBe(true);
+    expect(getSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops buffered events the snapshot already holds", async () => {
+    const { current, emit, resolve } = await setupPending();
+    emit(answer); // seq 0
+    emit({ type: "text-delta", text: "Hi" }); // seq 1, completed by the text at seq 1
+    emit({ type: "text", text: "Hi" }); // seq 1
+    emit({ type: "text-delta", text: "Mo" }); // seq 2: still live
+    await resolve(0, detail({ events: [answer, { type: "text", text: "Hi" }], turnRunning: true }));
+    expect(current().events).toEqual([answer, { type: "text", text: "Hi" }]);
+    expect(current().liveText).toBe("Mo");
+  });
+
+  it("keeps the end-of-turn question when the turn ended during the GET", async () => {
+    const { current, emit, setSeq, resolve } = await setupPending();
+    setSeq(1);
+    emit(question);
+    emit({ type: "turn-end" });
+    // Snapshotted before the question was stored, and already reporting the turn over.
+    await resolve(0, detail({ events: [answer], turnRunning: false }));
+    expect(current().events).toEqual([answer, question, { type: "turn-end" }]);
+    expect(current().turnRunning).toBe(false);
+  });
+
+  it("unlocks when a turn-end the snapshot already holds is broadcast after it", async () => {
+    // The server stores turn-end, then frees the turn and broadcasts it once the CLI exits.
+    const { current, deliver, resolve } = await setupPending();
+    await resolve(0, detail({ events: [answer, { type: "turn-end" }], turnRunning: true }));
+    expect(current().turnRunning).toBe(true);
+    act(() => deliver({ type: "event", sessionId: ID, seq: 1, event: { type: "turn-end" } }));
+    expect(current().turnRunning).toBe(false);
+    expect(current().events).toHaveLength(2);
+  });
+
+  it("counts a stored answer the snapshot already holds as confirming ours", async () => {
+    const { current, deliver, resolve, reconnect, getSession } = await setupPending();
+    await resolve(0, detail());
+    act(() => current().send("go"));
+    reconnect();
     await waitFor(() => expect(getSession).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(hook.result.current.events).toHaveLength(3));
-    expect(hook.result.current.turnRunning).toBe(false);
+    // The reload snapshots the stored answer before its broadcast arrives.
+    await resolve(1, detail({ events: [answer], turnRunning: true }));
+    act(() => deliver({ type: "event", sessionId: ID, seq: 0, event: answer }));
+    act(() => deliver({ type: "event", sessionId: ID, seq: 1, event: { type: "turn-end" } }));
+    expect(current().turnRunning).toBe(false);
+  });
+
+  it("ignores a stale GET that resolves after a newer one", async () => {
+    const { current, reconnect, resolve, getSession } = await setupPending();
+    reconnect(); // second load while the first is still in flight
+    await waitFor(() => expect(getSession).toHaveBeenCalledTimes(2));
+    await resolve(1, detail({ events: [answer, question], turnRunning: false }));
+    await resolve(0, detail({ events: [], turnRunning: true }));
+    expect(current().events).toEqual([answer, question]);
+    expect(current().turnRunning).toBe(false);
+  });
+
+  it("reloads when a live event reveals a gap", async () => {
+    const { current, deliver, getSession } = await setup();
+    act(() =>
+      deliver({ type: "event", sessionId: ID, seq: 3, event: { type: "text", text: "x" } }),
+    );
+    await waitFor(() => expect(getSession).toHaveBeenCalledTimes(2));
+    expect(current().events).toEqual([]);
+  });
+
+  it("ignores live events it already has", async () => {
+    const { current, emit, deliver } = await setup();
+    emit(answer);
+    act(() => deliver({ type: "event", sessionId: ID, seq: 0, event: answer }));
+    expect(current().events).toEqual([answer]);
   });
 
   it("reloads after the socket reconnects", async () => {

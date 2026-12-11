@@ -113,7 +113,13 @@ describe("REST routes", () => {
     const list = (await app.inject("/api/sessions")).json<SessionSummary[]>();
     expect(list).toEqual([{ meta, map: null }]);
 
-    expect(await getSession(meta.id)).toEqual({ meta, map: null, events: [], turnRunning: false });
+    expect(await getSession(meta.id)).toEqual({
+      meta,
+      map: null,
+      events: [],
+      nextSeq: 0,
+      turnRunning: false,
+    });
   });
 
   it("rejects an invalid new session", async () => {
@@ -264,6 +270,41 @@ describe("turn pipeline over ws", () => {
     const due = (await app.inject("/api/review/due")).json<DueItem[]>();
     const taught = detail.map?.skills.filter((s) => s.level > 0) ?? [];
     expect(due.map((d) => d.skillId).sort()).toEqual(taught.map((s) => s.id).sort());
+  });
+
+  it("numbers events by their index in events.jsonl and reports nextSeq", async () => {
+    const meta = await createSession();
+    const client = await connect();
+    client.send({ type: "answer", sessionId: meta.id, text: "hi" });
+    await client.waitFor(isEvent(meta.id, "turn-end"));
+
+    const detail = await getSession(meta.id);
+    expect(detail.nextSeq).toBe(detail.events.length);
+    const events = client.messages.flatMap((m) => (m.type === "event" ? [m] : []));
+    const stored = events.filter((m) => m.event.type !== "text-delta");
+    expect(stored.map((m) => m.seq)).toEqual(detail.events.map((_, i) => i));
+    expect(stored.map((m) => m.event)).toEqual(detail.events);
+    // A delta carries the seq of the stored event that will complete its block.
+    for (const [i, m] of events.entries()) {
+      if (m.event.type !== "text-delta") continue;
+      const next = events.slice(i + 1).find((n) => n.event.type !== "text-delta");
+      expect(m.seq).toBe(next?.seq);
+    }
+  });
+
+  it("snapshots events, nextSeq and turnRunning consistently while a turn runs", async () => {
+    await app.close();
+    await start(["diagnostic-first-turn"], 5);
+    const meta = await createSession();
+    const client = await connect();
+    client.send({ type: "answer", sessionId: meta.id, text: "first" });
+    await client.waitFor(isEvent(meta.id, "user-answer"));
+    const detail = await getSession(meta.id);
+    expect(detail.turnRunning).toBe(true);
+    expect(detail.nextSeq).toBe(detail.events.length);
+    await client.waitFor(isEvent(meta.id, "turn-end"));
+    const after = await getSession(meta.id);
+    expect(after).toMatchObject({ turnRunning: false, nextSeq: after.events.length });
   });
 
   it("broadcasts to every connected client", async () => {

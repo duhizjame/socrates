@@ -132,10 +132,11 @@ describe("ws messages", () => {
   });
 
   it("parses server messages", () => {
-    expect(
-      ServerMessage.safeParse({ type: "event", sessionId: "s", event: { type: "text", text: "x" } })
-        .success,
-    ).toBe(true);
+    const event = { type: "event", sessionId: "s", event: { type: "text", text: "x" } };
+    expect(ServerMessage.safeParse({ ...event, seq: 0 }).success).toBe(true);
+    expect(ServerMessage.safeParse(event).success).toBe(false); // seq is required
+    expect(ServerMessage.safeParse({ ...event, seq: -1 }).success).toBe(false);
+    expect(ServerMessage.safeParse({ ...event, seq: 1.5 }).success).toBe(false);
     expect(
       ServerMessage.safeParse({ type: "rejected", sessionId: "s", reason: "turn running" }).success,
     ).toBe(true);
@@ -166,9 +167,9 @@ describe("SessionMeta", () => {
       topic: "SQL",
       target: 4,
     });
-    expect(
-      CreateSessionRequest.parse({ topic: "SQL", target: 5, contextDir: " ~/repo " }),
-    ).toEqual({ topic: "SQL", target: 5, contextDir: "~/repo" });
+    expect(CreateSessionRequest.parse({ topic: "SQL", target: 5, contextDir: " ~/repo " })).toEqual(
+      { topic: "SQL", target: 5, contextDir: "~/repo" },
+    );
     expect(
       CreateSessionRequest.safeParse({ topic: "SQL", target: 4, contextDir: "  " }).success,
     ).toBe(false);

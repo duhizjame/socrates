@@ -25,9 +25,14 @@ export type NewSession = Pick<SessionMeta, "topic" | "target" | "kind" | "contex
  *
  * events.jsonl is append-only; JSON documents are replaced via temp file + rename.
  * Writes to the same file are queued so concurrent callers keep their order.
+ *
+ * Each stored event has a seq: its 0-based index among the session's valid events (what
+ * `readEvents` returns), so clients can tell which live events a snapshot already holds.
  */
 export class Store {
   private readonly queues = new Map<string, Promise<unknown>>();
+  /** Seq the next appended event gets, per session; learnt from the file on first append. */
+  private readonly nextSeqs = new Map<string, number>();
 
   constructor(
     readonly dataDir: string,
@@ -55,6 +60,7 @@ export class Store {
     await mkdir(dir, { recursive: true });
     await mkdir(this.workDir(meta.id), { recursive: true });
     await writeFile(join(dir, "events.jsonl"), "");
+    this.nextSeqs.set(meta.id, 0);
     await this.writeJson(join(dir, "meta.json"), meta);
     return meta;
   }
@@ -93,14 +99,57 @@ export class Store {
       .sort((a, b) => b.meta.lastActiveAt.localeCompare(a.meta.lastActiveAt));
   }
 
-  appendEvent(id: string, event: StoredEvent): Promise<void> {
-    const path = join(this.sessionDir(id), "events.jsonl");
-    return this.queued(path, () => appendFile(path, JSON.stringify(event) + "\n"));
+  /** Appends `event` to events.jsonl; resolves to its seq. */
+  appendEvent(id: string, event: StoredEvent): Promise<number> {
+    const path = this.eventsPath(id);
+    return this.queued(path, async () => {
+      let seq = this.nextSeqs.get(id);
+      let prefix = "";
+      if (seq === undefined) {
+        const text = await readFile(path, "utf8");
+        seq = this.parseEvents(id, text).length;
+        // A torn last line (crash mid-append) must not swallow the next event.
+        if (text && !text.endsWith("\n")) prefix = "\n";
+      }
+      try {
+        await appendFile(path, prefix + JSON.stringify(event) + "\n");
+      } catch (err) {
+        this.nextSeqs.delete(id); // the file may hold part of the line: re-count next time
+        throw err;
+      }
+      this.nextSeqs.set(id, seq + 1);
+      return seq;
+    });
   }
 
   /** All stored events; corrupt or invalid lines are skipped and logged. */
   async readEvents(id: string): Promise<StoredEvent[]> {
-    const text = await readFile(join(this.sessionDir(id), "events.jsonl"), "utf8");
+    return (await this.readEventSnapshot(id)).events;
+  }
+
+  /**
+   * The stored events and the seq of the next one, read with no append in between;
+   * `capture` runs at that same instant, so its result is consistent with the events.
+   */
+  readEventSnapshot(id: string): Promise<{ events: StoredEvent[]; nextSeq: number }>;
+  readEventSnapshot<T>(
+    id: string,
+    capture: () => T,
+  ): Promise<{ events: StoredEvent[]; nextSeq: number; captured: T }>;
+  readEventSnapshot<T>(id: string, capture?: () => T) {
+    const path = this.eventsPath(id);
+    return this.queued(path, async () => {
+      const events = this.parseEvents(id, await readFile(path, "utf8"));
+      const snapshot = { events, nextSeq: events.length };
+      return capture ? { ...snapshot, captured: capture() } : snapshot;
+    });
+  }
+
+  private eventsPath(id: string): string {
+    return join(this.sessionDir(id), "events.jsonl");
+  }
+
+  private parseEvents(id: string, text: string): StoredEvent[] {
     const events: StoredEvent[] = [];
     for (const [index, line] of text.split("\n").entries()) {
       if (!line) continue;
