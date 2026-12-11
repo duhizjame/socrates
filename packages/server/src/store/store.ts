@@ -88,7 +88,8 @@ export class Store {
     });
   }
 
-  async listSessions(): Promise<SessionSummary[]> {
+  /** Every session (or only those of `kind`, whose maps alone are read), most recent first. */
+  async listSessions(kind?: SessionMeta["kind"]): Promise<SessionSummary[]> {
     let ids: string[];
     try {
       ids = (await readdir(join(this.dataDir, "sessions"))).filter((id) => UUID.test(id));
@@ -97,8 +98,12 @@ export class Store {
     }
     const sessions = await Promise.all(
       ids.map(async (id) => {
-        const [meta, map] = await Promise.all([this.getMeta(id), this.readMap(id)]);
-        return meta && { meta, map };
+        if (kind === undefined) {
+          const [meta, map] = await Promise.all([this.getMeta(id), this.readMap(id)]);
+          return meta && { meta, map };
+        }
+        const meta = await this.getMeta(id);
+        return meta?.kind === kind ? { meta, map: await this.readMap(id) } : null;
       }),
     );
     return sessions

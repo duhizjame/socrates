@@ -56,6 +56,14 @@ describe("Store sessions", () => {
     expect(list[0]?.map).toEqual(map);
     expect(list[1]?.map).toBeNull();
   });
+
+  it("lists only sessions of a kind, without reading the maps of the others", async () => {
+    const course = await store.createSession({ topic: "A", target: 4, kind: "course" });
+    const review = await store.createSession({ topic: "R", target: 5, kind: "review" });
+    writeFileSync(join(dataDir, "sessions", review.id, "map.json"), "{");
+    expect((await store.listSessions("course")).map((s) => s.meta.id)).toEqual([course.id]);
+    expect(log).not.toHaveBeenCalled();
+  });
 });
 
 describe("Store events", () => {

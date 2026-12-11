@@ -4,11 +4,14 @@ function startOfDay(d: Date): number {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 }
 
-/** When a review is due, in days relative to `now`: Overdue, Today, Tomorrow, In N days. */
+/**
+ * When a review is due relative to `now`: Overdue (an earlier day), Due now (earlier today),
+ * then Today, Tomorrow, In N days for one still ahead.
+ */
 export function dueLabel(dueAt: string, now: Date = new Date()): { text: string; urgent: boolean } {
   const due = new Date(dueAt);
-  if (due.getTime() < now.getTime() && startOfDay(due) < startOfDay(now)) {
-    return { text: "Overdue", urgent: true };
+  if (due.getTime() <= now.getTime()) {
+    return { text: startOfDay(due) < startOfDay(now) ? "Overdue" : "Due now", urgent: true };
   }
   const days = Math.round((startOfDay(due) - startOfDay(now)) / DAY);
   if (days <= 0) return { text: "Today", urgent: true };

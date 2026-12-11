@@ -109,11 +109,28 @@ describe("dueQueue", () => {
     unknown: { x: entry(2, 0, 1) },
   };
 
-  it("lists skills due within a day, soonest first, with names and topics", () => {
-    expect(dueQueue(review, sessions, new Date(at(2.5)))).toEqual([
+  it("lists skills already due, soonest first, with names and topics", () => {
+    expect(dueQueue(review, sessions, new Date(at(3)))).toEqual([
       { sessionId: "s2", topic: "TCP", skillId: "c", skillName: "C", level: 4, dueAt: at(2) },
       { sessionId: "s1", topic: "SQL", skillId: "a", skillName: "A", level: 2, dueAt: at(3) },
     ]);
+  });
+
+  it("leaves out skills due later, even within the next day", () => {
+    expect(dueQueue(review, sessions, new Date(at(2.5))).map((d) => d.skillId)).toEqual(["c"]);
+  });
+
+  it.each([
+    { case: "reached level 1", prev: undefined, level: 1 as const },
+    { case: "dropped to level 2", prev: entry(4, -8, 0), level: 2 as const },
+  ])("does not list a skill that just $case until a day later", ({ prev, level }) => {
+    const skill: Skill = { id: "a", name: "A", level };
+    const sql = course("s1", "SQL", [skill]);
+    const schedule = scheduleSkills(prev && { a: prev }, sql.map!, T0);
+    expect(schedule.a?.dueAt).toBe(at(1));
+    const state = { s1: schedule };
+    expect(dueQueue(state, [sql], new Date(T0.getTime() + 1000))).toEqual([]);
+    expect(dueQueue(state, [sql], new Date(at(1)))).toMatchObject([{ skillId: "a", level }]);
   });
 
   it("is empty when nothing is due", () => {

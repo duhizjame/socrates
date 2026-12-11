@@ -7,7 +7,8 @@ const at = (d: number, h = 12) => new Date(2026, 11, d, h).toISOString();
 describe("dueLabel", () => {
   it.each([
     [at(8), "Overdue", true],
-    [at(10, 9), "Today", true],
+    [at(10, 9), "Due now", true],
+    [at(10, 12), "Due now", true],
     [at(10, 20), "Today", true],
     [at(11, 8), "Tomorrow", false],
     [at(16), "In 6 days", false],

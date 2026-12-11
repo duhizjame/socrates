@@ -46,17 +46,17 @@ export function scheduleSkills(
 }
 
 /**
- * Skills due within the next day across all courses, soonest first. Level-0 skills
- * (never taught) and entries whose course or skill no longer exists are left out.
+ * Skills due by `now` across all courses, soonest first. Level-0 skills (never taught) and
+ * entries whose course or skill no longer exists are left out.
  */
 export function dueQueue(review: ReviewState, sessions: SessionSummary[], now: Date): DueItem[] {
-  const horizon = addDays(now, 1);
+  const cutoff = now.toISOString();
   const items: DueItem[] = [];
   for (const { meta, map } of sessions) {
     if (meta.kind !== "course" || !map) continue;
     for (const skill of map.skills) {
       const entry = review[meta.id]?.[skill.id];
-      if (!entry || entry.level === 0 || entry.dueAt > horizon) continue;
+      if (!entry || entry.level === 0 || entry.dueAt > cutoff) continue;
       items.push({
         sessionId: meta.id,
         topic: meta.topic,
