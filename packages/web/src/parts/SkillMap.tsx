@@ -1,5 +1,5 @@
 import type { SkillMap as SkillMapData } from "@socrates/protocol";
-import { masteryPercent, skillTag } from "../lib/skills.js";
+import { masteryPercent, seenMisconceptions, skillTag } from "../lib/skills.js";
 import { Markdown } from "./Markdown.js";
 import "./SkillMap.css";
 
@@ -29,7 +29,7 @@ export interface SkillMapProps {
 /** The live skill map (spec §3): overall %, per-skill level bars, markers, misconceptions. */
 export function SkillMap({ map, dueSkillIds }: SkillMapProps) {
   const pct = masteryPercent(map);
-  const misconceptions = map.misconceptions?.filter((m) => m.trim()) ?? [];
+  const misconceptions = seenMisconceptions(map);
   return (
     <section class="skill-map" aria-label="Skill map">
       <div class="skill-map-head">

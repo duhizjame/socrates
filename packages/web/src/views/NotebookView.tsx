@@ -1,7 +1,8 @@
 import type { SkillMap } from "@socrates/protocol";
+import type { ComponentChildren } from "preact";
 import { useMemo } from "preact/hooks";
 import { groupCells, type Cell } from "../lib/cells.js";
-import { focusSkill, masteryPercent } from "../lib/skills.js";
+import { focusSkill, masteryPercent, seenMisconceptions } from "../lib/skills.js";
 import type { SessionHandle } from "../lib/useSession.js";
 import { useViewScroll } from "../lib/scroll.js";
 import type { Command } from "../parts/CommandChips.js";
@@ -27,6 +28,7 @@ function ChapterRail({ map, due }: { map: SkillMap | null; due: ReadonlySet<stri
     );
   }
   const dueNames = map.skills.filter((s) => due.has(s.id)).map((s) => s.name);
+  const misconceptions = seenMisconceptions(map);
   return (
     <nav class="rail" aria-label="Chapters">
       <div class="rail-head">Chapters · {masteryPercent(map)}%</div>
@@ -48,10 +50,10 @@ function ChapterRail({ map, due }: { map: SkillMap | null; due: ReadonlySet<stri
           Spaced review due: <strong>{dueNames.join(", ")}</strong>
         </div>
       )}
-      {map.misconceptions && map.misconceptions.length > 0 && (
+      {misconceptions.length > 0 && (
         <div class="rail-misconceptions">
           <div class="rail-head">Misconceptions seen</div>
-          {map.misconceptions.map((m, i) => (
+          {misconceptions.map((m, i) => (
             <p key={i}>
               <Markdown text={m} inline />
             </p>
@@ -63,7 +65,8 @@ function ChapterRail({ map, due }: { map: SkillMap | null; due: ReadonlySet<stri
 }
 
 function ChapterTitle({ map, topic }: { map: SkillMap | null; topic: string }) {
-  const focus = map && focusSkill(map);
+  // A tutor may leave `focus` on a skill after the last one reached the target.
+  const focus = map && masteryPercent(map) < 100 ? focusSkill(map) : null;
   if (!map || !focus) {
     return (
       <div class="nb-chapter">
@@ -73,28 +76,36 @@ function ChapterTitle({ map, topic }: { map: SkillMap | null; topic: string }) {
     );
   }
   const n = map.skills.indexOf(focus) + 1;
-  const next = Math.min(5, focus.level + 1);
+  const step =
+    focus.level >= map.target
+      ? `level ${focus.level} · target reached`
+      : `level ${focus.level} → ${focus.level + 1}`;
   return (
     <div class="nb-chapter">
       <span class="eyebrow">
-        Chapter {n} · level {focus.level} → {next}
+        Chapter {n} · {step}
       </span>
       <h1>{focus.name}</h1>
     </div>
   );
 }
 
-function NotebookCell({ cell }: { cell: Cell }) {
+/** One cell; `children` (the composer, for the active cell) goes inside its question. */
+function NotebookCell({ cell, children }: { cell: Cell; children?: ComponentChildren }) {
   const { prompt, answer } = cell;
   return (
     <>
       {cell.lead.length > 0 && (
-        <section class="nb-lead" aria-label="Lesson cell">
+        <section class="nb-lead" aria-label="Lesson cell" data-scroll-anchor="tutor">
           <TutorItems items={cell.lead} />
         </section>
       )}
       {prompt && (
-        <section class="nb-question" aria-label="Question cell">
+        <section
+          class={children ? "nb-question is-active" : "nb-question"}
+          aria-label="Question cell"
+          data-scroll-anchor="tutor"
+        >
           <div class="nb-question-body">
             <span class="nb-question-label">
               {prompt.kind === "question"
@@ -112,15 +123,16 @@ function NotebookCell({ cell }: { cell: Cell }) {
             )}
           </div>
           {answer && (
-            <div class="nb-answer">
+            <div class="nb-answer" data-scroll-anchor="learner">
               <span class="nb-answer-label">You answered</span>
               {answer.text}
             </div>
           )}
+          {children}
         </section>
       )}
       {!prompt && answer && (
-        <p class="nb-request">
+        <p class="nb-request" data-scroll-anchor="learner">
           <span class="nb-answer-label">You</span>
           {answer.text}
         </p>
@@ -132,8 +144,29 @@ function NotebookCell({ cell }: { cell: Cell }) {
 /** Notebook view (board B): chapter rail + cells, the last open question is "Your turn". */
 export function NotebookView({ session, dueSkillIds }: ViewProps) {
   const { events, turnRunning, liveText, map, meta } = session;
-  const { cells } = useMemo(() => groupCells(events, { turnRunning }), [events, turnRunning]);
+  const { cells, active } = useMemo(
+    () => groupCells(events, { turnRunning }),
+    [events, turnRunning],
+  );
   useViewScroll(`${meta!.id}:notebook`, [events.length, liveText]);
+
+  // Inside the open question it answers ("Your turn"); after the cells while a turn runs
+  // or when there is nothing to answer. Moving remounts it: refused text comes back as
+  // `draft`.
+  const composer = (
+    <Composer
+      variant="notebook"
+      running={turnRunning}
+      error={session.error}
+      rejected={session.rejected}
+      chips={NOTEBOOK_CHIPS}
+      onSend={session.send}
+      onCancel={session.cancel}
+      onRetry={session.retry}
+      draft={session.draft}
+      retryText={session.retryText}
+    />
+  );
 
   return (
     <div class="nb-layout">
@@ -144,25 +177,16 @@ export function NotebookView({ session, dueSkillIds }: ViewProps) {
         <article class="nb-article">
           <ChapterTitle map={map} topic={meta!.topic} />
           {cells.map((cell) => (
-            <NotebookCell key={cell.key} cell={cell} />
+            <NotebookCell key={cell.key} cell={cell}>
+              {cell === active && composer}
+            </NotebookCell>
           ))}
           {turnRunning && liveText && (
-            <section class="nb-lead nb-live" aria-live="polite">
+            <section class="nb-lead nb-live" aria-live="polite" data-scroll-anchor="tutor">
               <Markdown class="prose" text={liveText} />
             </section>
           )}
-          <Composer
-            variant="notebook"
-            running={turnRunning}
-            error={session.error}
-            rejected={session.rejected}
-            chips={NOTEBOOK_CHIPS}
-            onSend={session.send}
-            onCancel={session.cancel}
-            onRetry={session.retry}
-            draft={session.draft}
-            retryText={session.retryText}
-          />
+          {!active && composer}
         </article>
       </main>
     </div>

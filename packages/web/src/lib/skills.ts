@@ -21,3 +21,8 @@ export function skillTag(skill: Skill, target: number, due: boolean): SkillTag {
 export function focusSkill(map: SkillMap): Skill | null {
   return map.skills.find((s) => s.focus) ?? map.skills.find((s) => s.level < map.target) ?? null;
 }
+
+/** The map's misconceptions worth showing: trimmed, blank ones dropped. */
+export function seenMisconceptions(map: SkillMap): string[] {
+  return (map.misconceptions ?? []).map((m) => m.trim()).filter(Boolean);
+}

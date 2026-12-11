@@ -75,3 +75,10 @@ describe("SkillMap", () => {
     expect(screen.queryByText("Misconceptions seen")).toBeNull();
   });
 });
+
+describe("SkillMap misconceptions", () => {
+  it("leaves out whitespace-only misconceptions", () => {
+    render(<SkillMap map={{ ...map, misconceptions: [""] }} />);
+    expect(screen.queryByText("Misconceptions seen")).toBeNull();
+  });
+});

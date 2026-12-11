@@ -133,7 +133,7 @@ export function LessonFrame({ lesson }: { lesson: Lesson }) {
   const srcdoc = useMemo(() => buildSrcdoc(lesson.html), [lesson.html]);
 
   return (
-    <figure class="lesson">
+    <figure class="lesson" data-scroll-anchor="tutor">
       <figcaption class="lesson-head">
         <svg
           width="14"

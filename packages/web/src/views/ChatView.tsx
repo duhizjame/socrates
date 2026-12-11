@@ -22,14 +22,14 @@ function TutorParts({ parts }: { parts: TutorPart[] }) {
   const out = [];
   let run: CellItem[] = [];
   const flush = () => {
-    if (run.length) out.push(<TutorItems key={out.length} items={run} />);
+    if (run.length) out.push(<TutorItems key={run[0]!.seq} items={run} />);
     run = [];
   };
   for (const part of parts) {
     if (part.type === "question") {
       flush();
       out.push(
-        <div key={out.length} class="chat-question">
+        <div key={part.seq} class="chat-question">
           <span class="chat-question-label">Question · {part.question.kind}</span>
           <Markdown class="prose" text={part.question.prompt} />
         </div>,
@@ -53,11 +53,11 @@ export function ChatView({ session, dueSkillIds }: ViewProps) {
           <ol class="chat-list" aria-label="Conversation">
             {messages.map((m) =>
               m.from === "user" ? (
-                <li key={m.key} class="chat-user">
+                <li key={m.key} class="chat-user" data-scroll-anchor="learner">
                   {m.text}
                 </li>
               ) : (
-                <li key={m.key} class="chat-tutor">
+                <li key={m.key} class="chat-tutor" data-scroll-anchor="tutor">
                   <Avatar />
                   <div class="chat-tutor-body">
                     <TutorParts parts={m.parts} />
@@ -66,7 +66,7 @@ export function ChatView({ session, dueSkillIds }: ViewProps) {
               ),
             )}
             {turnRunning && liveText && (
-              <li class="chat-tutor chat-live" aria-live="polite">
+              <li class="chat-tutor chat-live" aria-live="polite" data-scroll-anchor="tutor">
                 <Avatar />
                 <div class="chat-tutor-body">
                   <Markdown class="prose" text={liveText} />

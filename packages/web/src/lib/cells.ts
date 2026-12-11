@@ -1,9 +1,11 @@
 import type { Question, StoredEvent } from "@socrates/protocol";
 
+/** An event with its index in the session's history: a key that regrouping never moves. */
+export type WithSeq<T> = T & { seq: number };
+
 /** Tutor output shown in a cell around its prompt. */
-export type CellItem = Extract<
-  StoredEvent,
-  { type: "text" | "lesson" | "skill-map" | "tool-activity" | "error" }
+export type CellItem = WithSeq<
+  Extract<StoredEvent, { type: "text" | "lesson" | "skill-map" | "tool-activity" | "error" }>
 >;
 
 export type CellPrompt = { kind: "question"; question: Question } | { kind: "text"; text: string };
@@ -90,7 +92,7 @@ export function groupCells(
       }
       default: {
         const c = open(index);
-        (c.prompt ? c.after : c.lead).push(event);
+        (c.prompt ? c.after : c.lead).push({ ...event, seq: index });
       }
     }
   });

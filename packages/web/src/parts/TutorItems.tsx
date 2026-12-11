@@ -78,17 +78,20 @@ export function TutorItems({
 }) {
   return (
     <>
-      {groupTools(items).map((item, i) => {
-        if (Array.isArray(item)) return <ToolActivity key={i} items={item} />;
+      {groupTools(items).map((item) => {
+        // Keyed by history index, not position: a lesson's frame never reloads because
+        // what precedes it regrouped.
+        if (Array.isArray(item)) return <ToolActivity key={item[0]!.seq} items={item} />;
+        const key = item.seq;
         switch (item.type) {
           case "text":
-            return <Markdown key={i} class={textClass} text={item.text} />;
+            return <Markdown key={key} class={textClass} text={item.text} />;
           case "lesson":
-            return <LessonFrame key={i} lesson={item.lesson} />;
+            return <LessonFrame key={key} lesson={item.lesson} />;
           case "skill-map":
-            return <MapNote key={i} map={item.map} />;
+            return <MapNote key={key} map={item.map} />;
           case "error":
-            return <ErrorItem key={i} error={item} />;
+            return <ErrorItem key={key} error={item} />;
           default:
             return null;
         }

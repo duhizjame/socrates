@@ -323,3 +323,23 @@
     top: 28px;
   }
 }
+
+/* The composer inside the open question cell ("Your turn"). */
+.nb-question.is-active {
+  border-color: var(--accent);
+  border-width: 2px;
+}
+.nb-question .composer-notebook {
+  border-top: 1px solid var(--border);
+}
+.nb-question .composer-notebook .composer-alert {
+  margin: 14px 22px 0;
+}
+.nb-question .composer-notebook .composer-box {
+  border: 0;
+  border-radius: 0;
+}
+.nb-question .composer-notebook .composer-hint,
+.nb-question .composer-notebook .composer-running {
+  padding: 0 22px 14px;
+}
