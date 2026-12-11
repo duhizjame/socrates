@@ -14,6 +14,7 @@ import type {
   SessionDetail,
   SessionMeta,
   SessionSummary,
+  Skill,
   ServerMessage,
   TutorEvent,
 } from "@socrates/protocol";
@@ -293,13 +294,13 @@ describe("turn pipeline over ws", () => {
     expect(detail.map).toEqual(mapEvent?.type === "skill-map" ? mapEvent.map : null);
     expect(detail.events.map((e) => e.type)).toEqual(eventTypes(client.messages, meta.id));
 
-    // Every skill is scheduled; taught ones (level > 0) come due within 16 days.
+    // Every taught skill (level > 0) is scheduled and comes due within 16 days.
     const review = await store.readReview();
-    expect(Object.keys(review[meta.id] ?? {})).toEqual(detail.map?.skills.map((s) => s.id));
+    const taught = detail.map?.skills.filter((s) => s.level > 0) ?? [];
+    expect(Object.keys(review[meta.id] ?? {})).toEqual(taught.map((s) => s.id));
     expect(Object.values(review[meta.id] ?? {})[0]?.lastTestedAt).toBe(NOW.toISOString());
     clock = new Date(NOW.getTime() + 16 * 86_400_000);
     const due = (await app.inject("/api/review/due")).json<DueItem[]>();
-    const taught = detail.map?.skills.filter((s) => s.level > 0) ?? [];
     expect(due.map((d) => d.skillId).sort()).toEqual(taught.map((s) => s.id).sort());
   });
 
@@ -577,6 +578,52 @@ describe("turn outcomes", () => {
     expect(detail.events.filter((e) => e.type === "question")).toHaveLength(1);
     expect(eventTypes(client.messages, meta.id).filter((t) => t === "question")).toHaveLength(1);
     expect(detail.nextSeq).toBe(detail.events.length);
+  });
+});
+
+describe("course scheduling", () => {
+  it("reschedules the skill just quizzed, not the overdue one the focus moves to", async () => {
+    await app.close();
+    const course = await store.createSession({ topic: "SQL", target: 4, kind: "course" });
+    const yesterday = new Date(NOW.getTime() - 86_400_000).toISOString();
+    const overdue = { level: 3, lastTestedAt: yesterday, dueAt: yesterday } as const;
+    await store.updateReview(() => ({ [course.id]: { a: overdue, b: overdue } }));
+    const skills = (focus: string): Skill[] => [
+      { id: "a", name: "A", level: 3, focus: focus === "a" },
+      { id: "b", name: "B", level: 3, focus: focus === "b" },
+      { id: "z", name: "Z", level: 0 },
+    ];
+    const courseTurns: HarnessAdapter = {
+      async *runTurn({ isFirst }) {
+        // Turn 1 is about to quiz A; after the answer, turn 2 holds A and moves on to B.
+        yield {
+          type: "skill-map",
+          map: { topic: "SQL", target: 4, skills: skills(isFirst ? "a" : "b") },
+        };
+        yield { type: "text", text: "next" };
+        yield { type: "turn-end" };
+      },
+      health: async () => ({ ok: true }),
+    };
+    app = await buildApp({ store, harness: courseTurns, now: () => clock, logger: false });
+    await app.ready();
+    const client = await connect();
+
+    client.send({ type: "answer", sessionId: course.id, text: "start" });
+    await client.waitFor(isEvent(course.id, "turn-end"));
+    // Focused, not quizzed yet: untouched.
+    expect((await store.readReview())[course.id]).toEqual({ a: overdue, b: overdue });
+
+    client.send({ type: "answer", sessionId: course.id, text: "my answer" });
+    await waitUntil(() => eventTypes(client.messages, course.id).filter(isTurnEnd).length === 2);
+    expect((await store.readReview())[course.id]).toEqual({
+      a: {
+        level: 3,
+        lastTestedAt: NOW.toISOString(),
+        dueAt: new Date(NOW.getTime() + 4 * 86_400_000).toISOString(),
+      },
+      b: overdue,
+    });
   });
 });
 

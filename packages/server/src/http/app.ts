@@ -210,7 +210,10 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   });
 
   const due = async () => {
-    const [review, sessions] = await Promise.all([store.readReview(), store.listSessions("course")]);
+    const [review, sessions] = await Promise.all([
+      store.readReview(),
+      store.listSessions("course"),
+    ]);
     return dueQueue(review, sessions, now());
   };
 

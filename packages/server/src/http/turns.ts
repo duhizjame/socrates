@@ -6,6 +6,7 @@ import type {
   TutorEvent,
 } from "@socrates/protocol";
 import type { HarnessAdapter } from "../harness/index.js";
+import { quizzedSkills } from "../review/schedule.js";
 import { applyCourseMap, writeBackReviewMap } from "../review/writeback.js";
 import type { Store } from "../store/store.js";
 import { isCliResultError } from "../stream/result-error.js";
@@ -241,14 +242,15 @@ export class TurnRunner {
   }
 
   /**
-   * Course maps reschedule the course. Review maps write back to their source courses; the
-   * skill the previous review map focused on has been quizzed since, so it counts as drilled.
+   * Course maps reschedule the course; review maps write back to their source courses. In
+   * both, the skills quizzed since the last map (focused when the learner answered) count as
+   * drilled, so a held level still reschedules them, while the skill the focus moves on to
+   * keeps its due date until it has been quizzed too.
    */
   private async applyMap(id: string, kind: Kind, map: SkillMap) {
     const { store, now, log } = this.opts;
-    if (kind === "course") return applyCourseMap(store, id, map, now());
-    const previous = await store.readMap(id);
-    const drilled = new Set(previous?.skills.filter((s) => s.focus).map((s) => s.id));
+    const drilled = quizzedSkills(await store.readEvents(id));
+    if (kind === "course") return applyCourseMap(store, id, map, now(), drilled);
     await Promise.all([
       store.writeMap(id, map),
       writeBackReviewMap(store, map, drilled, now(), log),

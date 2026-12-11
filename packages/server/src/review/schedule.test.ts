@@ -1,6 +1,6 @@
-import type { ReviewEntry, SessionSummary, Skill, SkillMap } from "@socrates/protocol";
+import type { ReviewEntry, SessionSummary, Skill, SkillMap, StoredEvent } from "@socrates/protocol";
 import { describe, expect, it } from "vitest";
-import { dueQueue, INTERVAL_DAYS, scheduleSkills } from "./schedule.js";
+import { dueQueue, INTERVAL_DAYS, quizzedSkills, scheduleSkills } from "./schedule.js";
 
 const DAY = 86_400_000;
 const T0 = new Date("2026-12-01T12:00:00.000Z");
@@ -33,10 +33,10 @@ describe("scheduleSkills", () => {
       want: entry(3, 10, 14),
     },
     {
-      case: "held while focus → tested now",
+      case: "held while focus (about to be taught), not drilled → unchanged",
       prev: entry(3, 0, 4),
       skill: { id: "a", name: "A", level: 3, focus: true } as Skill,
-      want: entry(3, 10, 14),
+      want: entry(3, 0, 4),
     },
     {
       case: "held, not focus → unchanged",
@@ -69,6 +69,30 @@ describe("scheduleSkills", () => {
       new Set(["a"]),
     );
     expect(next).toEqual({ a: entry(3, 10, 14), b: entry(2, 0, 2) });
+  });
+
+  it("reschedules the drilled skill, not the overdue one the focus just moved to", () => {
+    const next = scheduleSkills(
+      { a: entry(3, 0, 4), b: entry(3, 0, 9) },
+      mapOf(
+        { id: "a", name: "A", level: 3 },
+        { id: "b", name: "B", level: 3, focus: true },
+        { id: "z", name: "Z", level: 0 },
+      ),
+      now,
+      new Set(["a"]),
+    );
+    expect(next).toEqual({ a: entry(3, 10, 14), b: entry(3, 0, 9) });
+  });
+
+  it("leaves level-0 (never taught) skills out of the schedule", () => {
+    const next = scheduleSkills(
+      { z: entry(0, 0, 1) },
+      mapOf({ id: "a", name: "A", level: 1 }, { id: "z", name: "Z", level: 0, focus: true }),
+      now,
+      new Set(["z"]),
+    );
+    expect(Object.keys(next)).toEqual(["a"]);
   });
 
   it("drops entries for skills no longer in the map", () => {
@@ -135,5 +159,45 @@ describe("dueQueue", () => {
 
   it("is empty when nothing is due", () => {
     expect(dueQueue(review, sessions, new Date(at(0)))).toEqual([]);
+  });
+});
+
+describe("quizzedSkills", () => {
+  const answer: StoredEvent = { type: "user-answer", text: "x", at: at(0) };
+  const end: StoredEvent = { type: "turn-end" };
+  const mapEvent = (...focus: string[]): StoredEvent => ({
+    type: "skill-map",
+    map: mapOf(
+      ...["a", "b", "c"].map((id) => ({
+        id,
+        name: id,
+        level: 2 as const,
+        focus: focus.includes(id),
+      })),
+    ),
+  });
+
+  it("is empty before the learner has answered anything", () => {
+    expect(quizzedSkills([answer, mapEvent("a"), end])).toEqual(new Set());
+  });
+
+  it("counts the skill focused when the learner answered", () => {
+    expect(quizzedSkills([answer, mapEvent("a"), end, answer])).toEqual(new Set(["a"]));
+  });
+
+  it("accumulates every skill focused across the maps of one turn", () => {
+    const history = [answer, mapEvent("a"), mapEvent("b"), end, answer];
+    expect(quizzedSkills(history)).toEqual(new Set(["a", "b"]));
+  });
+
+  it("accumulates across turns that sent no map, keeping the standing focus", () => {
+    const history = [answer, mapEvent("a"), end, answer, end, answer];
+    expect(quizzedSkills(history)).toEqual(new Set(["a"]));
+  });
+
+  it("forgets skills a later map already credited", () => {
+    expect(quizzedSkills([answer, mapEvent("a"), end, answer, mapEvent("b")])).toEqual(new Set());
+    const history = [answer, mapEvent("a"), end, answer, mapEvent("b"), end, answer];
+    expect(quizzedSkills(history)).toEqual(new Set(["b"]));
   });
 });

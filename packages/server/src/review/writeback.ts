@@ -10,11 +10,23 @@ import { scheduleSkills } from "./schedule.js";
  */
 const scheduleLock = (courseId: string) => `schedule:${courseId}`;
 
-/** A course turn's new skill map: stores it and reschedules the course, as one update. */
-export function applyCourseMap(store: Store, id: string, map: SkillMap, now: Date) {
+/**
+ * A course turn's new skill map: stores it and reschedules the course, as one update. Skills
+ * in `drilled` (quizzed since the last map) count as tested even if their level held.
+ */
+export function applyCourseMap(
+  store: Store,
+  id: string,
+  map: SkillMap,
+  now: Date,
+  drilled: ReadonlySet<string> = new Set(),
+) {
   return store.exclusive(scheduleLock(id), async () => {
     await store.writeMap(id, map);
-    await store.updateReview((state) => ({ ...state, [id]: scheduleSkills(state[id], map, now) }));
+    await store.updateReview((state) => ({
+      ...state,
+      [id]: scheduleSkills(state[id], map, now, drilled),
+    }));
   });
 }
 
@@ -89,10 +101,8 @@ async function writeBackLocked(
   const drilled = new Set(
     [...reviewed.keys()].filter((skillId) => drilledIds.has(reviewSkillId(id, skillId))),
   );
-  // The course's own focus marks what it teaches next, not what this review tested.
-  const unfocused = { ...map, skills: map.skills.map(({ focus: _, ...s }) => s) };
   await store.updateReview((state) => ({
     ...state,
-    [id]: scheduleSkills(state[id], unfocused, now, drilled),
+    [id]: scheduleSkills(state[id], map, now, drilled),
   }));
 }
