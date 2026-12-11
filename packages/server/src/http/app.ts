@@ -24,6 +24,55 @@ export interface AppOptions {
   staticDir?: string;
   now?: () => Date;
   logger?: FastifyServerOptions["logger"];
+  /**
+   * Hostnames accepted in `Host`/`Origin` besides the loopback ones, e.g. an explicitly
+   * configured `HOST`. Wildcard bind addresses (`0.0.0.0`, `::`) are ignored.
+   */
+  allowedHosts?: readonly string[];
+}
+
+const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "[::1]"];
+const WILDCARD_HOSTS = new Set(["0.0.0.0", "[::]"]);
+const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+/** The URL-normalized hostname of a `Host` header or bare host (`::1` → `[::1]`); null if invalid. */
+function hostnameOf(host: string): string | null {
+  const bare =
+    host.includes(":") && !host.startsWith("[") && host.indexOf(":") !== host.lastIndexOf(":");
+  try {
+    const url = new URL(`http://${bare ? `[${host}]` : host}`);
+    return url.username || url.password || url.pathname !== "/" ? null : url.hostname;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Why `req` must be refused, or null to let it through. Every request needs a loopback (or
+ * configured) `Host`, which defeats DNS rebinding; ws upgrades and mutating `/api/*` calls
+ * also need an `Origin` on such a host, which defeats cross-site requests and CSWSH. A missing
+ * `Origin` is accepted only from non-browser clients, recognised by the absence of
+ * `Sec-Fetch-Site`.
+ */
+function rejectReason(
+  req: { method: string; url: string; headers: Record<string, string | string[] | undefined> },
+  allowed: ReadonlySet<string>,
+): string | null {
+  const { host, origin } = req.headers;
+  if (typeof host === "string" && !allowed.has(hostnameOf(host) ?? "")) return "host not allowed";
+  const isWsUpgrade = typeof req.headers.upgrade === "string";
+  const guarded = req.url.startsWith("/api/") && (isWsUpgrade || MUTATING_METHODS.has(req.method));
+  if (!guarded) return null;
+  if (origin === undefined) {
+    return req.headers["sec-fetch-site"] === undefined ? null : "origin required";
+  }
+  if (typeof origin !== "string") return "origin not allowed";
+  try {
+    const url = new URL(origin);
+    return url.protocol === "http:" && allowed.has(url.hostname) ? null : "origin not allowed";
+  } catch {
+    return "origin not allowed";
+  }
 }
 
 /** REST + WebSocket API of spec §4. */
@@ -31,6 +80,19 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   const { store, harness, now = () => new Date() } = opts;
   const app = Fastify({ logger: opts.logger ?? true });
   await app.register(fastifyWebsocket);
+
+  const allowedHosts = new Set(LOOPBACK_HOSTS);
+  for (const host of opts.allowedHosts ?? []) {
+    const name = hostnameOf(host);
+    if (name && !WILDCARD_HOSTS.has(name)) allowedHosts.add(name);
+  }
+  app.addHook("onRequest", async (req, reply) => {
+    const reason = rejectReason(req, allowedHosts);
+    if (reason) {
+      app.log.warn(`refused ${req.method} ${req.url}: ${reason}`);
+      return reply.code(403).send({ error: reason });
+    }
+  });
 
   const clients = new Set<WebSocket>();
   const send = (socket: WebSocket, data: string) => {

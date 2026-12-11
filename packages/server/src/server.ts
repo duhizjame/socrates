@@ -54,6 +54,7 @@ export async function createServer(
     store: new Store(config.dataDir),
     harness: await createHarness(config),
     staticDir: existsSync(join(webDir, "index.html")) ? webDir : undefined,
+    allowedHosts: [config.host],
     ...overrides,
   });
 }

@@ -408,6 +408,81 @@ describe("POST /api/reviews", () => {
   });
 });
 
+describe("loopback Host and Origin guards", () => {
+  const post = (headers: Record<string, string>, url = "/api/sessions") =>
+    app.inject({ method: "POST", url, headers, payload: { topic: "SQL", target: 4 } });
+
+  const hostile: Array<[string, Record<string, string>]> = [
+    ["a foreign Origin", { origin: "https://evil.example" }],
+    ["Origin: null", { origin: "null" }],
+    ["a rebound Host", { host: "evil.rebind.tld:4747" }],
+    ["a loopback-looking foreign Origin", { origin: "http://127.0.0.1.evil.example" }],
+    ["an unparsable Origin", { origin: "not a url" }],
+    ["a browser request without Origin", { "sec-fetch-site": "cross-site" }],
+  ];
+
+  it.each(hostile)("rejects POST /api/sessions with %s and creates nothing", async (_, headers) => {
+    const res = await post(headers);
+    expect(res.statusCode).toBe(403);
+    expect(await store.listSessions()).toEqual([]);
+  });
+
+  it.each(hostile)("rejects a ws upgrade with %s and starts no turn", async (_, headers) => {
+    await expect(app.injectWS("/api/ws", { headers })).rejects.toThrow(/403/);
+    expect(harness.calls).toHaveLength(0);
+  });
+
+  it("rejects POST /api/reviews from a foreign Origin", async () => {
+    const res = await post({ origin: "https://evil.example" }, "/api/reviews");
+    expect(res.statusCode).toBe(403);
+    expect(await store.listSessions()).toEqual([]);
+  });
+
+  it("rejects every request, reads included, for a rebound Host", async () => {
+    for (const url of ["/api/sessions", "/api/health", "/"]) {
+      const res = await app.inject({ url, headers: { host: "evil.rebind.tld:4747" } });
+      expect(res.statusCode).toBe(403);
+    }
+  });
+
+  it.each([
+    ["the Vite dev proxy", { host: "127.0.0.1:5173", origin: "http://127.0.0.1:5173" }],
+    ["same-origin 127.0.0.1", { host: "127.0.0.1:4747", origin: "http://127.0.0.1:4747" }],
+    ["same-origin localhost", { host: "localhost:4747", origin: "http://localhost:4747" }],
+    ["same-origin [::1]", { host: "[::1]:4747", origin: "http://[::1]:4747" }],
+    ["a non-browser client", { host: "127.0.0.1:4747" }],
+  ])("accepts %s", async (_, headers) => {
+    expect((await post(headers)).statusCode).toBe(201);
+    const ws = await app.injectWS("/api/ws", { headers });
+    ws.terminate();
+  });
+
+  it("accepts an explicitly configured HOST but never a wildcard bind address", async () => {
+    const lan = await buildApp({
+      store,
+      harness,
+      allowedHosts: ["socrates.lan", "0.0.0.0", "::"],
+      logger: false,
+    });
+    try {
+      const res = await lan.inject({
+        method: "POST",
+        url: "/api/sessions",
+        headers: { host: "socrates.lan:4747", origin: "http://socrates.lan:4747" },
+        payload: { topic: "SQL", target: 4 },
+      });
+      expect(res.statusCode).toBe(201);
+      for (const host of ["0.0.0.0:4747", "[::]:4747"]) {
+        expect((await lan.inject({ url: "/api/sessions", headers: { host } })).statusCode).toBe(
+          403,
+        );
+      }
+    } finally {
+      await lan.close();
+    }
+  });
+});
+
 const isTurnEnd = (type: string) => type === "turn-end";
 
 async function waitUntil(cond: () => boolean, timeoutMs = 5_000) {
