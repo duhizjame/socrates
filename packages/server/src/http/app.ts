@@ -15,6 +15,7 @@ import WebSocket from "ws";
 import type { HarnessAdapter } from "../harness/index.js";
 import { MAX_REVIEW_SKILLS, REVIEW_TOPIC, reviewPrompt } from "../review/mixed.js";
 import { dueQueue } from "../review/schedule.js";
+import { deleteSession } from "../review/writeback.js";
 import type { Store } from "../store/store.js";
 import { TurnRunner } from "./turns.js";
 
@@ -209,6 +210,13 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     return { meta, map, events, nextSeq, turnRunning: captured } satisfies SessionDetail;
   });
 
+  app.delete<{ Params: { id: string } }>("/api/sessions/:id", async (req, reply) => {
+    const { id } = req.params;
+    if (!(await store.findMeta(id))) return reply.code(404).send({ error: "unknown session" });
+    await turns.delete(id, () => deleteSession(store, id));
+    return reply.code(204).send();
+  });
+
   const due = async () => {
     const [review, sessions] = await Promise.all([
       store.readReview(),
@@ -221,14 +229,20 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
 
   // Mixed review (spec §4): a `review` session whose first turn drills the soonest-due
   // skills, under namespaced ids that let its skill maps be written back to the courses.
-  app.post("/api/reviews", async (_req, reply) => {
-    const items = (await due()).slice(0, MAX_REVIEW_SKILLS);
-    if (items.length === 0) return reply.code(409).send({ error: "nothing is due for review" });
-    const meta = await store.createSession({ topic: REVIEW_TOPIC, target: 5, kind: "review" });
-    const rejected = await turns.answer(meta.id, reviewPrompt(items));
-    if (rejected) throw new Error(`could not start the review: ${rejected}`);
-    return reply.code(201).send(meta);
-  });
+  // One at a time: a review whose turn is still running (e.g. a double-click's first
+  // request) is returned instead of starting a duplicate.
+  app.post("/api/reviews", (_req, reply) =>
+    store.exclusive("reviews", async () => {
+      const running = (await store.listSessions("review")).find((s) => turns.isRunning(s.meta.id));
+      if (running) return reply.code(200).send(running.meta);
+      const items = (await due()).slice(0, MAX_REVIEW_SKILLS);
+      if (items.length === 0) return reply.code(409).send({ error: "nothing is due for review" });
+      const meta = await store.createSession({ topic: REVIEW_TOPIC, target: 5, kind: "review" });
+      const rejected = await turns.answer(meta.id, reviewPrompt(items));
+      if (rejected) throw new Error(`could not start the review: ${rejected}`);
+      return reply.code(201).send(meta);
+    }),
+  );
 
   app.get("/api/ws", { websocket: true }, (socket) => {
     clients.add(socket);

@@ -23,11 +23,28 @@ export function applyCourseMap(
 ) {
   return store.exclusive(scheduleLock(id), async () => {
     await store.writeMap(id, map);
-    await store.updateReview((state) => ({
-      ...state,
-      [id]: scheduleSkills(state[id], map, now, drilled),
-    }));
+    await Promise.all([
+      store.updateReview((state) => ({
+        ...state,
+        [id]: scheduleSkills(state[id], map, now, drilled),
+      })),
+      syncStatus(store, id, map),
+    ]);
   });
+}
+
+/** Deletes a session (see `Store.deleteSession`) once no schedule update of it is running. */
+export function deleteSession(store: Store, id: string): Promise<void> {
+  return store.exclusive(scheduleLock(id), () => store.deleteSession(id));
+}
+
+/** A course is mastered while every skill is at its target (100% mastery). */
+const isMastered = (map: SkillMap) => map.skills.every((s) => s.level >= map.target);
+
+/** Keeps the course's `status` in step with its map: `mastered`, or `active` again. */
+async function syncStatus(store: Store, id: string, map: SkillMap) {
+  const status = isMastered(map) ? "mastered" : "active";
+  if ((await store.getMeta(id))?.status !== status) await store.updateMeta(id, { status });
 }
 
 /**
@@ -101,8 +118,11 @@ async function writeBackLocked(
   const drilled = new Set(
     [...reviewed.keys()].filter((skillId) => drilledIds.has(reviewSkillId(id, skillId))),
   );
-  await store.updateReview((state) => ({
-    ...state,
-    [id]: scheduleSkills(state[id], map, now, drilled),
-  }));
+  await Promise.all([
+    store.updateReview((state) => ({
+      ...state,
+      [id]: scheduleSkills(state[id], map, now, drilled),
+    })),
+    syncStatus(store, id, map),
+  ]);
 }

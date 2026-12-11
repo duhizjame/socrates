@@ -236,6 +236,13 @@ describe("createApi", () => {
     expect(fetchImpl).toHaveBeenCalledWith("/api/reviews", { method: "POST" });
   });
 
+  it("deletes a session", async () => {
+    const fetchImpl = vi.fn(async () => new Response(null, { status: 204 }));
+    const api = createApi("", fetchImpl as unknown as typeof fetch);
+    await expect(api.deleteSession("a/b")).resolves.toBeUndefined();
+    expect(fetchImpl).toHaveBeenCalledWith("/api/sessions/a%2Fb", { method: "DELETE" });
+  });
+
   it("validates responses against the protocol schemas", async () => {
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify([{ meta: {} }])));
     const api = createApi("", fetchImpl as unknown as typeof fetch);

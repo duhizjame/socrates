@@ -1,6 +1,6 @@
-import type { ClientMessage, SessionSummary } from "@socrates/protocol";
+import type { ClientMessage, SessionMeta, SessionSummary } from "@socrates/protocol";
 import { fireEvent, render, screen, waitFor } from "@testing-library/preact";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Api, TutorSocket } from "../lib/api.js";
 import { ServicesProvider } from "../lib/services.js";
 import { Library } from "./Library.js";
@@ -26,6 +26,19 @@ const course: SessionSummary = {
   },
 };
 
+const review: SessionSummary = {
+  meta: {
+    ...course.meta,
+    id: "r1",
+    topic: "Mixed review",
+    target: 5,
+    kind: "review",
+  },
+  map: null,
+};
+
+afterEach(() => vi.unstubAllGlobals());
+
 function setup(over: Partial<Api> = {}) {
   const sent: ClientMessage[] = [];
   const socket: TutorSocket = {
@@ -49,6 +62,7 @@ function setup(over: Partial<Api> = {}) {
       },
     ]),
     createSession: vi.fn().mockResolvedValue({ ...course.meta, id: "new-id", topic: "TCP" }),
+    deleteSession: vi.fn().mockResolvedValue(undefined),
     startReview: vi.fn().mockResolvedValue({
       ...course.meta,
       id: "review-id",
@@ -145,6 +159,52 @@ describe("Library", () => {
     expect(api.startReview).toHaveBeenCalledOnce();
     // The server sends the review's first input itself.
     expect(sent).toEqual([]);
+  });
+
+  it("starts only one mixed review on a double-click", async () => {
+    let resolve!: (meta: SessionMeta) => void;
+    const { api } = setup({
+      startReview: vi.fn(() => new Promise<SessionMeta>((r) => (resolve = r))),
+    });
+    const run = await screen.findByRole("button", { name: "Run a mixed review" });
+    await waitFor(() => expect((run as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(run);
+    fireEvent.click(run);
+    resolve({ ...review.meta });
+    await waitFor(() => expect(location.pathname).toBe("/s/r1"));
+    expect(api.startReview).toHaveBeenCalledOnce();
+  });
+
+  it("lists an active mixed review to resume or delete, and no course card for it", async () => {
+    vi.stubGlobal("confirm", () => true);
+    const { api } = setup({ listSessions: vi.fn().mockResolvedValue([course, review]) });
+    const resume = await screen.findByRole("link", { name: /Resume mixed review/ });
+    expect(resume.getAttribute("href")).toBe("/s/r1");
+    expect(screen.queryByText("Mixed review", { selector: ".course-name" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete mixed review" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("link", { name: /Resume mixed review/ })).toBeNull(),
+    );
+    expect(api.deleteSession).toHaveBeenCalledWith("r1");
+  });
+
+  it("deletes a course after confirmation, and keeps it when cancelled", async () => {
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    const { api } = setup();
+    const del = await screen.findByRole("button", { name: "Delete course Rust ownership" });
+    fireEvent.click(del);
+    expect(api.deleteSession).not.toHaveBeenCalled();
+
+    confirm.mockReturnValue(true);
+    fireEvent.click(del);
+    await waitFor(() =>
+      expect(screen.queryByText("Rust ownership", { selector: ".course-name" })).toBeNull(),
+    );
+    expect(api.deleteSession).toHaveBeenCalledWith("c1");
+    // Its due skills leave the queue too.
+    await waitFor(() => expect(api.dueReviews).toHaveBeenCalledTimes(2));
   });
 
   it("disables the mixed review when nothing is due", async () => {

@@ -1,5 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { appendFile, mkdir, open, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import {
+  appendFile,
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import {
   ReviewState,
@@ -109,6 +118,19 @@ export class Store {
     return sessions
       .filter((s): s is SessionSummary => s !== null)
       .sort((a, b) => b.meta.lastActiveAt.localeCompare(a.meta.lastActiveAt));
+  }
+
+  /**
+   * Removes the session's folder, work dir and review.json entries. The caller makes sure
+   * no turn or schedule update of the session is still writing.
+   */
+  async deleteSession(id: string): Promise<void> {
+    await this.queued(this.eventsPath(id), async () => {
+      await rm(this.sessionDir(id), { recursive: true, force: true });
+      this.nextSeqs.delete(id);
+    });
+    await rm(this.workDir(id), { recursive: true, force: true });
+    await this.updateReview(({ [id]: _, ...rest }) => rest);
   }
 
   /** Appends `event` to events.jsonl; resolves to its seq. */

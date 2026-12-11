@@ -719,6 +719,23 @@ describe("POST /api/reviews", () => {
     });
   });
 
+  it("starts one review when asked twice at once, and lists it", async () => {
+    await app.close();
+    await start(["diagnostic-first-turn"], 5);
+    await seedCourse("SQL", "2026-12-09T00:00:00.000Z");
+    const [a, b] = await Promise.all([
+      app.inject({ method: "POST", url: "/api/reviews" }),
+      app.inject({ method: "POST", url: "/api/reviews" }),
+    ]);
+    expect(a.json<SessionMeta>().id).toBe(b.json<SessionMeta>().id);
+    const reviews = (await app.inject("/api/sessions"))
+      .json<SessionSummary[]>()
+      .filter((s) => s.meta.kind === "review");
+    expect(reviews.map((s) => s.meta.id)).toEqual([a.json<SessionMeta>().id]);
+    await waitUntil(() => harness.calls.length > 0);
+    expect(harness.calls).toHaveLength(1);
+  });
+
   it("refuses with 409 when nothing is due", async () => {
     await seedCourse("Rust", "2026-12-30T00:00:00.000Z");
     const res = await app.inject({ method: "POST", url: "/api/reviews" });
@@ -726,6 +743,79 @@ describe("POST /api/reviews", () => {
     expect(res.json()).toEqual({ error: "nothing is due for review" });
     expect((await store.listSessions()).filter((s) => s.meta.kind === "review")).toEqual([]);
     expect(harness.calls).toHaveLength(0);
+  });
+});
+
+describe("DELETE /api/sessions/:id", () => {
+  const del = (id: string, headers: Record<string, string> = {}) =>
+    app.inject({ method: "DELETE", url: `/api/sessions/${id}`, headers });
+
+  it("removes the session, its work dir and its review entries", async () => {
+    const meta = await createSession();
+    const other = await createSession();
+    const entry = { level: 2, lastTestedAt: NOW.toISOString(), dueAt: NOW.toISOString() } as const;
+    await store.updateReview(() => ({ [meta.id]: { a: entry }, [other.id]: { a: entry } }));
+
+    const res = await del(meta.id);
+    expect(res.statusCode).toBe(204);
+    expect(existsSync(join(store.dataDir, "sessions", meta.id))).toBe(false);
+    expect(existsSync(store.workDir(meta.id))).toBe(false);
+    expect(Object.keys(await store.readReview())).toEqual([other.id]);
+    expect((await app.inject(`/api/sessions/${meta.id}`)).statusCode).toBe(404);
+    expect((await store.listSessions()).map((s) => s.meta.id)).toEqual([other.id]);
+  });
+
+  it("returns 404 for unknown or malformed ids", async () => {
+    expect((await del("00000000-0000-4000-8000-000000000000")).statusCode).toBe(404);
+    expect((await del("..%2F..%2Fetc")).statusCode).toBe(404);
+  });
+
+  it("aborts a running turn first and leaves nothing behind", async () => {
+    await app.close();
+    await start(["diagnostic-first-turn"], 20);
+    const meta = await createSession();
+    const client = await connect();
+    client.send({ type: "answer", sessionId: meta.id, text: "first" });
+    await client.waitFor(isEvent(meta.id, "tool-activity"));
+
+    expect((await del(meta.id)).statusCode).toBe(204);
+    expect(existsSync(join(store.dataDir, "sessions", meta.id))).toBe(false);
+    expect(existsSync(store.workDir(meta.id))).toBe(false);
+    // An answer to the deleted session is refused instead of re-creating it.
+    client.send({ type: "answer", sessionId: meta.id, text: "again" });
+    const rejected = await client.waitFor((m) => m.type === "rejected");
+    expect(rejected).toMatchObject({ sessionId: meta.id, reason: "unknown session" });
+    expect(harness.calls).toHaveLength(1);
+  });
+
+  it("is refused from a foreign Origin", async () => {
+    const meta = await createSession();
+    expect((await del(meta.id, { origin: "https://evil.example" })).statusCode).toBe(403);
+    expect(await store.getMeta(meta.id)).not.toBeNull();
+  });
+});
+
+describe("course status", () => {
+  it("persists status mastered once the course map reaches the target", async () => {
+    await app.close();
+    const mastered: HarnessAdapter = {
+      async *runTurn() {
+        yield {
+          type: "skill-map",
+          map: { topic: "SQL", target: 4, skills: [{ id: "a", name: "A", level: 4 }] },
+        };
+        yield { type: "text", text: "Done!" };
+        yield { type: "turn-end" };
+      },
+      health: async () => ({ ok: true }),
+    };
+    app = await buildApp({ store, harness: mastered, now: () => clock, logger: false });
+    await app.ready();
+    const meta = await createSession();
+    const client = await connect();
+    client.send({ type: "answer", sessionId: meta.id, text: "go" });
+    await client.waitFor(isEvent(meta.id, "turn-end"));
+    expect((await store.getMeta(meta.id))?.status).toBe("mastered");
   });
 });
 

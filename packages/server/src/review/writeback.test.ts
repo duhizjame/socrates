@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Store } from "../store/store.js";
 import { reviewSkillId } from "./mixed.js";
 import { INTERVAL_DAYS } from "./schedule.js";
-import { applyCourseMap, writeBackReviewMap } from "./writeback.js";
+import { applyCourseMap, deleteSession, writeBackReviewMap } from "./writeback.js";
 
 const DAY = 86_400_000;
 const T0 = new Date("2026-12-01T12:00:00.000Z");
@@ -148,5 +148,42 @@ describe("course schedule lock", () => {
     // Whichever ran last, map.json and review.json agree on it.
     const level = (await store.readMap(sql.id))?.skills.find((s) => s.id === "basics")?.level;
     expect((await store.readReview())[sql.id]?.basics?.level).toBe(level);
+  });
+});
+
+describe("course mastery status", () => {
+  const map = (...levels: Skill["level"][]): SkillMap => ({
+    topic: "SQL",
+    target: 4,
+    skills: levels.map((level, i) => ({ id: `s${i}`, name: `S${i}`, level })),
+  });
+
+  it("marks a course mastered once every skill reaches the target, and active again below it", async () => {
+    await applyCourseMap(store, sql.id, map(4, 3), NOW);
+    expect((await store.getMeta(sql.id))?.status).toBe("active");
+    await applyCourseMap(store, sql.id, map(4, 5), NOW);
+    expect((await store.getMeta(sql.id))?.status).toBe("mastered");
+    await applyCourseMap(store, sql.id, map(4, 2), NOW);
+    expect((await store.getMeta(sql.id))?.status).toBe("active");
+  });
+
+  it("updates the status when a mixed review writes levels back", async () => {
+    await write(
+      reviewMap(
+        { id: reviewSkillId(sql.id, "basics"), name: "SELECT basics", level: 4 },
+        { id: reviewSkillId(sql.id, "joins"), name: "Joins", level: 4 },
+      ),
+    );
+    expect((await store.getMeta(sql.id))?.status).toBe("mastered");
+    expect((await store.getMeta(tcp.id))?.status).toBe("active");
+  });
+});
+
+describe("deleteSession", () => {
+  it("removes the session's files, work dir and review entries only", async () => {
+    await deleteSession(store, sql.id);
+    expect(await store.getMeta(sql.id)).toBeNull();
+    expect(await store.readReview()).toEqual({ [tcp.id]: expect.any(Object) });
+    expect((await store.listSessions()).map((s) => s.meta.id)).toEqual([tcp.id]);
   });
 });

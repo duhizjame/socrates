@@ -47,6 +47,9 @@ export function createApi(base = "", fetchImpl: typeof fetch = fetch.bind(global
     return parsed.data;
   }
 
+  /** For routes that answer without a body (204). */
+  const noContent: Schema<void> = { safeParse: () => ({ success: true, data: undefined }) };
+
   return {
     health: () => request("/api/health", Health),
     listSessions: () => request("/api/sessions", SessionSummary.array()),
@@ -60,6 +63,9 @@ export function createApi(base = "", fetchImpl: typeof fetch = fetch.bind(global
     dueReviews: () => request("/api/review/due", DueItem.array()),
     /** Starts a mixed review of the due skills; the server sends its first input. */
     startReview: () => request("/api/reviews", SessionMeta, { method: "POST" }),
+    /** Deletes a course or review: its history, work dir and review schedule. */
+    deleteSession: (id: string) =>
+      request(`/api/sessions/${encodeURIComponent(id)}`, noContent, { method: "DELETE" }),
   };
 }
 export type Api = ReturnType<typeof createApi>;

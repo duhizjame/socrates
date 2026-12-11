@@ -112,7 +112,30 @@ function NewCourse() {
   );
 }
 
-function CourseCard({ course }: { course: SessionSummary }) {
+/** Deletes a session after the learner confirms; resolves to whether it was deleted. */
+function useDelete(onDeleted: (id: string) => void) {
+  const { api } = useServices();
+  const [error, setError] = useState<string | null>(null);
+  const remove = async (id: string, what: string) => {
+    if (!confirm(`Delete ${what}? Its history and review schedule are removed for good.`)) return;
+    setError(null);
+    try {
+      await api.deleteSession(id);
+      onDeleted(id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+  return { remove, error };
+}
+
+function CourseCard({
+  course,
+  onDelete,
+}: {
+  course: SessionSummary;
+  onDelete: (id: string, what: string) => void;
+}) {
   const { meta, map } = course;
   const pct = map ? masteryPercent(map) : 0;
   const mastered = meta.status === "mastered" || pct === 100;
@@ -120,7 +143,16 @@ function CourseCard({ course }: { course: SessionSummary }) {
     ? `${map.skills.length} subskills · last studied ${agoLabel(meta.lastActiveAt)}`
     : `Diagnostic in progress · started ${agoLabel(meta.createdAt)}`;
   return (
-    <li>
+    <li class="course-item">
+      <button
+        type="button"
+        class="btn-delete"
+        aria-label={`Delete course ${meta.topic}`}
+        title="Delete course"
+        onClick={() => onDelete(meta.id, `the course "${meta.topic}"`)}
+      >
+        ×
+      </button>
       <a class="course-card" href={sessionHref(meta.id)} onClick={linkClick}>
         <div class="course-top">
           <span class="course-name">{meta.topic}</span>
@@ -146,6 +178,38 @@ function CourseCard({ course }: { course: SessionSummary }) {
   );
 }
 
+/** Mixed reviews not deleted yet, to pick up where they left off. */
+function ActiveReviews({
+  reviews,
+  onDelete,
+}: {
+  reviews: SessionSummary[];
+  onDelete: (id: string, what: string) => void;
+}) {
+  if (reviews.length === 0) return null;
+  return (
+    <ul class="review-list">
+      {reviews.map(({ meta }) => (
+        <li key={meta.id} class="review-item">
+          <a class="btn btn-review" href={sessionHref(meta.id)} onClick={linkClick}>
+            Resume mixed review
+            <span class="review-when"> · started {agoLabel(meta.createdAt)}</span>
+          </a>
+          <button
+            type="button"
+            class="btn-delete"
+            aria-label="Delete mixed review"
+            title="Delete mixed review"
+            onClick={() => onDelete(meta.id, "this mixed review")}
+          >
+            ×
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** Starts a mixed review of the due skills and opens it in Notebook view (spec §4). */
 function RunReview({ due }: { due: DueItem[] | null }) {
   const { api } = useServices();
@@ -153,6 +217,7 @@ function RunReview({ due }: { due: DueItem[] | null }) {
   const [error, setError] = useState<string | null>(null);
 
   const run = async () => {
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -214,21 +279,26 @@ function HealthBanner({ health }: { health: Health }) {
 export function Library() {
   const { api } = useServices();
   const health = useHealth();
-  const due = useDueReviews();
-  const [courses, setCourses] = useState<SessionSummary[] | null>(null);
+  const [deletions, setDeletions] = useState(0);
+  const due = useDueReviews(deletions);
+  const [sessions, setSessions] = useState<SessionSummary[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const { remove, error: deleteError } = useDelete((id) => {
+    setSessions((list) => list?.filter((s) => s.meta.id !== id) ?? null);
+    setDeletions((n) => n + 1);
+  });
 
   useEffect(() => {
     api.listSessions().then(
       (list) =>
-        setCourses(
-          list
-            .filter((s) => s.meta.kind === "course")
-            .sort((a, b) => b.meta.lastActiveAt.localeCompare(a.meta.lastActiveAt)),
+        setSessions(
+          [...list].sort((a, b) => b.meta.lastActiveAt.localeCompare(a.meta.lastActiveAt)),
         ),
       (err: unknown) => setLoadError(String(err)),
     );
   }, [api]);
+  const courses = sessions?.filter((s) => s.meta.kind === "course") ?? null;
+  const reviews = sessions?.filter((s) => s.meta.kind === "review") ?? [];
 
   return (
     <div class="library">
@@ -248,13 +318,18 @@ export function Library() {
               Courses
             </h2>
             {loadError && <p class="empty">Could not load courses: {loadError}</p>}
+            {deleteError && (
+              <p class="form-error" role="alert">
+                Could not delete: {deleteError}
+              </p>
+            )}
             {courses?.length === 0 && (
               <p class="empty">No courses yet. Pick a topic above to start one.</p>
             )}
             {courses && courses.length > 0 && (
               <ul class="course-grid">
                 {courses.map((c) => (
-                  <CourseCard key={c.meta.id} course={c} />
+                  <CourseCard key={c.meta.id} course={c} onDelete={remove} />
                 ))}
               </ul>
             )}
@@ -293,6 +368,7 @@ export function Library() {
                 </ul>
               )}
             </div>
+            <ActiveReviews reviews={reviews} onDelete={remove} />
             <RunReview due={due} />
           </section>
         </div>

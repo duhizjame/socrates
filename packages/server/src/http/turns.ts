@@ -44,6 +44,8 @@ interface Turn {
 
 /** Abort reason of turns stopped because the server is shutting down. */
 const SHUTDOWN = new Error("server shutting down");
+/** Abort reason of turns stopped because their session is being deleted. */
+const DELETED = new Error("session deleted");
 
 /** The `cancelled` error an adapter ends an aborted turn with. */
 const isCancelled = (e: TutorEvent) => e.type === "error" && e.message === "cancelled";
@@ -94,6 +96,8 @@ export class TurnRunner {
   >();
   /** Sessions known to have a CLI conversation; saves re-reading meta and history. */
   private readonly started = new Set<string>();
+  /** Sessions being deleted: no new turn may start. */
+  private readonly deleting = new Set<string>();
 
   constructor(private readonly opts: TurnRunnerOptions) {}
 
@@ -103,6 +107,7 @@ export class TurnRunner {
 
   /** Starts a turn in the background, or says why it cannot start. */
   async answer(sessionId: string, text: string): Promise<Rejection | null> {
+    if (this.deleting.has(sessionId)) return "unknown session";
     if (this.running.has(sessionId)) return "a turn is already running";
     // Claim the lock before any await so a concurrent answer is rejected.
     const controller = new AbortController();
@@ -129,6 +134,23 @@ export class TurnRunner {
   /** Aborts the session's running turn, if any; the turn ends with a `cancelled` error. */
   cancel(sessionId: string): void {
     this.running.get(sessionId)?.controller.abort();
+  }
+
+  /**
+   * Deletes a session with `remove`, after stopping its running turn (without recording a
+   * cancel) and while refusing new answers, so nothing writes to it as it goes.
+   */
+  async delete(sessionId: string, remove: () => Promise<void>): Promise<void> {
+    this.deleting.add(sessionId);
+    try {
+      const turn = this.running.get(sessionId);
+      turn?.controller.abort(DELETED);
+      await turn?.done;
+      await remove();
+      this.started.delete(sessionId);
+    } finally {
+      this.deleting.delete(sessionId);
+    }
   }
 
   /**
@@ -176,7 +198,9 @@ export class TurnRunner {
         signal,
       });
       for await (const event of events) {
-        if (signal.reason === SHUTDOWN && isCancelled(event)) continue;
+        if ((signal.reason === SHUTDOWN || signal.reason === DELETED) && isCancelled(event)) {
+          continue;
+        }
         await this.handle(turn, event);
       }
       const replied = turn.output.has("text") || turn.output.has("question");
