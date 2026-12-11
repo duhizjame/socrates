@@ -9,6 +9,7 @@ import {
   ServerMessage,
   SessionMeta,
   SkillMap,
+  StoredEvent,
   TutorEvent,
 } from "./index.js";
 
@@ -127,6 +128,7 @@ describe("ws messages", () => {
       true,
     );
     expect(ClientMessage.safeParse({ type: "cancel", sessionId: "s" }).success).toBe(true);
+    expect(ClientMessage.safeParse({ type: "start", sessionId: "s" }).success).toBe(true);
     expect(ClientMessage.safeParse({ type: "answer", sessionId: "s", text: "" }).success).toBe(
       false,
     );
@@ -202,5 +204,18 @@ describe("fitsUtf8Bytes", () => {
     const text = "\uD800".repeat(101); // 303 bytes once encoded
     expect(fitsUtf8Bytes(text, 300)).toBe(false);
     expect(fitsUtf8Bytes(text, 303)).toBe(true);
+  });
+});
+
+describe("synthetic user answers", () => {
+  const at = "2026-12-10T10:00:00.000Z";
+  it("accepts synthetic: true and old answers without it, nothing else", () => {
+    expect(StoredEvent.safeParse({ type: "user-answer", text: "x", at }).success).toBe(true);
+    expect(
+      StoredEvent.safeParse({ type: "user-answer", text: "x", at, synthetic: true }).data,
+    ).toEqual({ type: "user-answer", text: "x", at, synthetic: true });
+    expect(
+      StoredEvent.safeParse({ type: "user-answer", text: "x", at, synthetic: false }).success,
+    ).toBe(false);
   });
 });

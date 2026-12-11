@@ -77,7 +77,16 @@ export type Question = z.infer<typeof Question>;
 
 const textDelta = z.object({ type: z.literal("text-delta"), text: z.string() });
 const storedEventTypes = [
-  z.object({ type: z.literal("user-answer"), text: z.string(), at: isoDate }),
+  z.object({
+    type: z.literal("user-answer"),
+    text: z.string(),
+    at: isoDate,
+    /**
+     * Sent by the server, not typed by the learner (a course's or review's opening prompt):
+     * views hide it. Absent on learner answers and on events stored before it existed.
+     */
+    synthetic: z.literal(true).optional(),
+  }),
   z.object({ type: z.literal("text"), text: z.string() }),
   z.object({ type: z.literal("skill-map"), map: SkillMap }),
   z.object({ type: z.literal("lesson"), lesson: Lesson }),
@@ -102,6 +111,8 @@ export type StoredEvent = z.infer<typeof StoredEvent>;
 export const ClientMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("answer"), sessionId: nonEmpty, text: nonEmpty }),
   z.object({ type: z.literal("cancel"), sessionId: nonEmpty }),
+  /** Runs (or re-runs, after it failed) the session's opening turn, before any answer. */
+  z.object({ type: z.literal("start"), sessionId: nonEmpty }),
 ]);
 export type ClientMessage = z.infer<typeof ClientMessage>;
 

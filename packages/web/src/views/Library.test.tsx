@@ -88,16 +88,14 @@ describe("Library", () => {
     expect(screen.getByText("Overdue")).toBeTruthy();
   });
 
-  it("starts a course: creates it, sends the opening request and opens it", async () => {
+  it("starts a course: creates it, asks the server to start it and opens it", async () => {
     const { api, sent } = setup();
     fireEvent.input(screen.getByLabelText("Topic"), { target: { value: "  TCP  " } });
     fireEvent.click(screen.getByRole("radio", { name: /5 · can teach it/ }));
     fireEvent.click(screen.getByRole("button", { name: "Start diagnostic" }));
     await waitFor(() => expect(location.pathname).toBe("/s/new-id"));
     expect(api.createSession).toHaveBeenCalledWith({ topic: "TCP", target: 5 });
-    expect(sent).toEqual([
-      { type: "answer", sessionId: "new-id", text: "Teach me TCP. Target level 5/5." },
-    ]);
+    expect(sent).toEqual([{ type: "start", sessionId: "new-id" }]);
   });
 
   it("starts a course with an optional context folder and displays it on course cards", async () => {
@@ -132,13 +130,7 @@ describe("Library", () => {
       target: 4,
       contextDir: "~/projects/my-app",
     });
-    expect(sent).toEqual([
-      {
-        type: "answer",
-        sessionId: "ctx-id",
-        text: "Teach me Architecture. Target level 4/5. Use the folder /Users/me/projects/my-app as read-only context.",
-      },
-    ]);
+    expect(sent).toEqual([{ type: "start", sessionId: "ctx-id" }]);
   });
 
   it("does not start without a topic", () => {

@@ -198,12 +198,13 @@ export function lastTurnError(events: readonly StoredEvent[]): ErrorEvent | null
   return null;
 }
 
+/**
+ * The latest answer to resend, or null before the learner's first (only synthetic prompts).
+ * A legacy opening prompt, stored before `synthetic` existed, is resent as it always was.
+ */
 function lastAnswer(events: readonly StoredEvent[]): string | null {
-  for (let i = events.length - 1; i >= 0; i--) {
-    const e = events[i]!;
-    if (e.type === "user-answer") return e.text;
-  }
-  return null;
+  const e = events.findLast((e) => e.type === "user-answer" && !e.synthetic);
+  return e?.type === "user-answer" ? e.text : null;
 }
 
 export interface SessionHandle {
@@ -219,7 +220,7 @@ export interface SessionHandle {
   error: ErrorEvent | null;
   send(text: string): void;
   cancel(): void;
-  /** Resends the latest answer. */
+  /** Resends the latest answer; before the learner's first, re-runs the opening turn. */
   retry(): void;
 }
 
@@ -289,8 +290,11 @@ export function useSession(id: string): SessionHandle {
   }, [socket, id]);
   const retry = useCallback(() => {
     const text = lastAnswer(stateRef.current.events);
-    if (text) send(text);
-  }, [send]);
+    if (text) return send(text);
+    if (stateRef.current.turnRunning) return;
+    socket.send({ type: "start", sessionId: id });
+    dispatch({ type: "sent" });
+  }, [send, socket, id]);
 
   const error = useMemo(() => lastTurnError(state.events), [state.events]);
   return {

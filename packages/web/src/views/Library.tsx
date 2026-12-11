@@ -10,12 +10,6 @@ import { AppHeader } from "../parts/AppHeader.js";
 import { StatusBadge } from "../parts/StatusBadge.js";
 import "./library.css";
 
-/** The first turn's input (spec §4 "New course"). */
-export const openingRequest = (topic: string, target: Target, contextDir?: string) =>
-  contextDir
-    ? `Teach me ${topic}. Target level ${target}/5. Use the folder ${contextDir} as read-only context.`
-    : `Teach me ${topic}. Target level ${target}/5.`;
-
 const TARGETS: { value: Target; label: string }[] = [
   { value: 4, label: "4 · independent" },
   { value: 5, label: "5 · can teach it" },
@@ -42,11 +36,8 @@ function NewCourse() {
         target,
         ...(dir ? { contextDir: dir } : {}),
       });
-      socket.send({
-        type: "answer",
-        sessionId: meta.id,
-        text: openingRequest(t, target, meta.contextDir),
-      });
+      // The server words the opening prompt and stores it hidden from the transcript.
+      socket.send({ type: "start", sessionId: meta.id });
       navigate(sessionHref(meta.id));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

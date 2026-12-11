@@ -674,7 +674,11 @@ describe("POST /api/reviews", () => {
     expect(call.input).not.toContain(later.id);
 
     const detail = await getSession(meta.id);
-    expect(detail.events[0]).toMatchObject({ type: "user-answer", text: call.input });
+    expect(detail.events[0]).toMatchObject({
+      type: "user-answer",
+      text: call.input,
+      synthetic: true,
+    });
     // The review session is not a course: it neither joins the queue nor gets entries.
     const due = (await app.inject("/api/review/due")).json<DueItem[]>();
     expect(due.every((d) => d.sessionId !== meta.id)).toBe(true);
@@ -792,6 +796,59 @@ describe("DELETE /api/sessions/:id", () => {
     const meta = await createSession();
     expect((await del(meta.id, { origin: "https://evil.example" })).statusCode).toBe(403);
     expect(await store.getMeta(meta.id)).not.toBeNull();
+  });
+});
+
+describe("course bootstrap", () => {
+  it("stores the topic without natural-language scaffolding", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/sessions",
+      payload: { topic: "I want to master Rust ownership", target: 4 },
+    });
+    expect(res.json<SessionMeta>().topic).toBe("Rust ownership");
+  });
+
+  it("starts the opening turn on request with a synthetic prompt", async () => {
+    const meta = await createSession();
+    const client = await connect();
+    client.send({ type: "start", sessionId: meta.id });
+    await client.waitFor(isEvent(meta.id, "turn-end"));
+    const opening = "Teach me SQL. Target level 4/5.";
+    expect(harness.calls[0]).toMatchObject({ input: opening, isFirst: true });
+    expect((await getSession(meta.id)).events[0]).toEqual({
+      type: "user-answer",
+      text: opening,
+      at: NOW.toISOString(),
+      synthetic: true,
+    });
+
+    // Once the learner has answered, the session is past its bootstrap.
+    client.send({ type: "answer", sessionId: meta.id, text: "SELECT 1" });
+    await waitUntil(() => eventTypes(client.messages, meta.id).filter(isTurnEnd).length === 2);
+    client.send({ type: "start", sessionId: meta.id });
+    expect(await client.waitFor((m) => m.type === "rejected")).toMatchObject({
+      sessionId: meta.id,
+      reason: "the session has already started",
+    });
+    expect(harness.calls).toHaveLength(2);
+  });
+
+  it("re-runs the bootstrap when a failed opening turn is started again", async () => {
+    await app.close();
+    await start(["error-usage-limit", "answer-plain"]);
+    const meta = await createSession();
+    const client = await connect();
+    client.send({ type: "start", sessionId: meta.id });
+    await client.waitFor(isEvent(meta.id, "error"));
+    client.send({ type: "start", sessionId: meta.id });
+    await client.waitFor(isEvent(meta.id, "turn-end"));
+    expect(harness.calls.map((c) => [c.input, c.isFirst])).toEqual([
+      ["Teach me SQL. Target level 4/5.", true],
+      ["Teach me SQL. Target level 4/5.", true],
+    ]);
+    const answers = (await getSession(meta.id)).events.filter((e) => e.type === "user-answer");
+    expect(answers.every((e) => e.synthetic)).toBe(true);
   });
 });
 

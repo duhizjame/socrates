@@ -87,7 +87,7 @@ export interface TutorSocket {
    * `OFFLINE_REASON`, so nobody waits forever on an answer that never left.
    */
   send(message: ClientMessage): void;
-  /** Withdraws the session's queued, not yet sent answer; false if there was none. */
+  /** Withdraws the session's queued, not yet sent answer (or start); false if there was none. */
   unqueue(sessionId: string): boolean;
   /**
    * Receives every valid server message; `onReconnect` runs when the socket comes back after
@@ -135,7 +135,7 @@ export function createSocket(url: string, opts: SocketOptions = {}): TutorSocket
     const failed = queue;
     queue = [];
     for (const m of failed) {
-      if (m.type === "answer") deliver({ type: "rejected", sessionId: m.sessionId, reason });
+      if (m.type !== "cancel") deliver({ type: "rejected", sessionId: m.sessionId, reason });
     }
   };
 
@@ -190,7 +190,7 @@ export function createSocket(url: string, opts: SocketOptions = {}): TutorSocket
     },
     unqueue(sessionId) {
       const before = queue.length;
-      queue = queue.filter((m) => !(m.type === "answer" && m.sessionId === sessionId));
+      queue = queue.filter((m) => !(m.type !== "cancel" && m.sessionId === sessionId));
       return queue.length < before;
     },
     subscribe(listener, onReconnect) {

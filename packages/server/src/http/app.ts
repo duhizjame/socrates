@@ -17,6 +17,7 @@ import { MAX_REVIEW_SKILLS, REVIEW_TOPIC, reviewPrompt } from "../review/mixed.j
 import { dueQueue } from "../review/schedule.js";
 import { deleteSession } from "../review/writeback.js";
 import type { Store } from "../store/store.js";
+import { courseTopic } from "./opening.js";
 import { TurnRunner } from "./turns.js";
 
 export interface AppOptions {
@@ -192,9 +193,14 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       if ("error" in resolved) return reply.code(400).send({ error: resolved.error });
       contextDir = resolved.path;
     }
-    return reply
-      .code(201)
-      .send(await store.createSession({ ...body.data, contextDir, kind: "course" }));
+    return reply.code(201).send(
+      await store.createSession({
+        ...body.data,
+        topic: courseTopic(body.data.topic),
+        contextDir,
+        kind: "course",
+      }),
+    );
   });
 
   app.get<{ Params: { id: string } }>("/api/sessions/:id", async (req, reply) => {
@@ -238,7 +244,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       const items = (await due()).slice(0, MAX_REVIEW_SKILLS);
       if (items.length === 0) return reply.code(409).send({ error: "nothing is due for review" });
       const meta = await store.createSession({ topic: REVIEW_TOPIC, target: 5, kind: "review" });
-      const rejected = await turns.answer(meta.id, reviewPrompt(items));
+      const rejected = await turns.answer(meta.id, reviewPrompt(items), { synthetic: true });
       if (rejected) throw new Error(`could not start the review: ${rejected}`);
       return reply.code(201).send(meta);
     }),
@@ -270,7 +276,10 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       }
       const msg = parsed.data;
       if (msg.type === "cancel") return turns.cancel(msg.sessionId);
-      const reason = await turns.answer(msg.sessionId, msg.text);
+      const reason =
+        msg.type === "start"
+          ? await turns.start(msg.sessionId)
+          : await turns.answer(msg.sessionId, msg.text);
       if (reason) reply(socket, { type: "rejected", sessionId: msg.sessionId, reason });
     });
   });

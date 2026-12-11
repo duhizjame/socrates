@@ -241,6 +241,15 @@ describe("useSession", () => {
     expect(sent).toEqual([{ type: "answer", sessionId: ID, text: "first" }]);
   });
 
+  it("re-runs the bootstrap when retrying a session the learner has not answered yet", async () => {
+    const { current, sent, emit } = await setup();
+    emit({ type: "user-answer", text: "Teach me SQL. Target level 4/5.", at: AT, synthetic: true });
+    emit({ type: "error", message: "usage limit" });
+    act(() => current().retry());
+    expect(sent).toEqual([{ type: "start", sessionId: ID }]);
+    expect(current().turnRunning).toBe(true);
+  });
+
   it("only reports the error of the latest turn", async () => {
     const { current, emit } = await setup();
     emit({ type: "error", message: "boom" });

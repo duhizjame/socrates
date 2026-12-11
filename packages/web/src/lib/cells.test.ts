@@ -54,6 +54,39 @@ describe("groupCells", () => {
     expect(active).toBe(cells[2]);
   });
 
+  it("hides a synthetic bootstrap prompt, and closes the cell before it on a re-run", () => {
+    const synthetic: StoredEvent = {
+      type: "user-answer",
+      text: "Teach me SQL. Target level 4/5.",
+      at: AT,
+      synthetic: true,
+    };
+    const failed: StoredEvent = { type: "error", message: "usage limit" };
+    const { cells } = groupCells([synthetic, failed, synthetic, text("Hi"), q("q1"), end]);
+    expect(cells).toHaveLength(2);
+    expect(cells.every((c) => c.answer === null)).toBe(true);
+    expect(cells[0]).toMatchObject({ lead: [failed], prompt: null });
+    expect(cells[1]).toMatchObject({ lead: [text("Hi")], prompt: { kind: "question" } });
+  });
+
+  it.each([
+    ["a course", "Teach me SQL. Target level 4/5."],
+    [
+      "a course with a folder",
+      "Teach me X. Target level 5/5. Use the folder /p as read-only context.",
+    ],
+    ["a mixed review", 'Review drill: a mixed spaced review…\n\n- "uuid:skill" · S'],
+  ])("hides the opening prompt of %s stored before synthetic existed", (_, prompt) => {
+    const { cells } = groupCells([answer(prompt), q("q1"), end, answer("A1")]);
+    expect(cells).toHaveLength(1);
+    expect(cells[0]).toMatchObject({ prompt: { kind: "question" }, answer: { text: "A1" } });
+  });
+
+  it("keeps a legacy learner answer that only looks like a prompt later on", () => {
+    const { cells } = groupCells([q("q1"), end, answer("Teach me SQL. Target level 4/5.")]);
+    expect(cells[0]?.answer?.text).toBe("Teach me SQL. Target level 4/5.");
+  });
+
   it("numbers question cells in order", () => {
     const { cells } = groupCells([q("a"), end, answer("1"), q("b"), end]);
     expect(cells.map((c) => c.number)).toEqual([1, 2]);

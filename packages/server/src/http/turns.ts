@@ -10,6 +10,7 @@ import { quizzedSkills } from "../review/schedule.js";
 import { applyCourseMap, writeBackReviewMap } from "../review/writeback.js";
 import type { Store } from "../store/store.js";
 import { isCliResultError } from "../stream/result-error.js";
+import { openingPrompt } from "./opening.js";
 
 export type Broadcast = (message: ServerMessage) => void;
 
@@ -22,7 +23,11 @@ export interface TurnRunnerOptions {
 }
 
 /** Why an answer was not started, sent back to the client as `rejected`. */
-export type Rejection = "unknown session" | "a turn is already running";
+export type Rejection =
+  | "unknown session"
+  | "a turn is already running"
+  | "the session has already started"
+  | "nothing to start";
 
 type Kind = SessionMeta["kind"];
 
@@ -105,8 +110,32 @@ export class TurnRunner {
     return this.running.has(sessionId);
   }
 
-  /** Starts a turn in the background, or says why it cannot start. */
-  async answer(sessionId: string, text: string): Promise<Rejection | null> {
+  /**
+   * Starts the session's opening turn (again, if it failed): its last synthetic prompt, or
+   * for a course without one the opening prompt. Refused once the learner has answered.
+   */
+  async start(sessionId: string): Promise<Rejection | null> {
+    const meta = await this.opts.store.findMeta(sessionId);
+    if (!meta || this.deleting.has(sessionId)) return "unknown session";
+    if (this.running.has(sessionId)) return "a turn is already running";
+    const answers = (await this.opts.store.readEvents(sessionId)).filter(
+      (e) => e.type === "user-answer",
+    );
+    if (answers.some((e) => !e.synthetic)) return "the session has already started";
+    const prompt = answers.at(-1)?.text ?? (meta.kind === "course" ? openingPrompt(meta) : null);
+    if (prompt === null) return "nothing to start";
+    return this.answer(sessionId, prompt, { synthetic: true });
+  }
+
+  /**
+   * Starts a turn in the background, or says why it cannot start. A `synthetic` input is
+   * the server's own prompt, stored so views can hide it.
+   */
+  async answer(
+    sessionId: string,
+    text: string,
+    opts: { synthetic?: boolean } = {},
+  ): Promise<Rejection | null> {
     if (this.deleting.has(sessionId)) return "unknown session";
     if (this.running.has(sessionId)) return "a turn is already running";
     // Claim the lock before any await so a concurrent answer is rejected.
@@ -123,7 +152,8 @@ export class TurnRunner {
       unlock();
       return "unknown session";
     }
-    void this.run(sessionId, meta, text, controller.signal).then((ending) => {
+    const synthetic = opts.synthetic === true;
+    void this.run(sessionId, meta, text, synthetic, controller.signal).then((ending) => {
       // Free the session before clients hear the turn ended, so they can answer at once.
       unlock();
       for (const message of ending) this.opts.broadcast(message);
@@ -168,7 +198,13 @@ export class TurnRunner {
    * Runs the turn; returns its ending events (`turn-end` / `error`), already persisted but
    * not yet broadcast, because the harness may still be shutting the CLI down.
    */
-  private async run(id: string, meta: SessionMeta, text: string, signal: AbortSignal) {
+  private async run(
+    id: string,
+    meta: SessionMeta,
+    text: string,
+    synthetic: boolean,
+    signal: AbortSignal,
+  ) {
     const { store, harness, now, log } = this.opts;
     const { kind, contextDir } = meta;
     const turn: Turn = {
@@ -184,7 +220,7 @@ export class TurnRunner {
       const at = now().toISOString();
       [isFirst] = await Promise.all([
         this.isFirstTurn(meta),
-        this.emit(turn, { type: "user-answer", text, at }),
+        this.emit(turn, { type: "user-answer", text, at, ...(synthetic && { synthetic }) }),
         store.updateMeta(id, { lastActiveAt: at }),
       ]);
 

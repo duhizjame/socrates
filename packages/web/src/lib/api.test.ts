@@ -139,6 +139,15 @@ describe("createSocket", () => {
     expect(latest().sent).toEqual([]); // nothing stale is sent later
   });
 
+  it("fails a queued start like an answer, so a bootstrap retry never soft-locks", () => {
+    const socket = make();
+    const got: ServerMessage[] = [];
+    socket.subscribe((m) => got.push(m));
+    socket.send({ type: "start", sessionId: "a" });
+    latest().close();
+    expect(got).toEqual([{ type: "rejected", sessionId: "a", reason: expect.any(String) }]);
+  });
+
   it("retries at once when sending while waiting to reconnect", () => {
     const socket = make();
     socket.subscribe(() => {});

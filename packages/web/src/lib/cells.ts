@@ -28,6 +28,21 @@ export interface Notebook {
   active: Cell | null;
 }
 
+/** Opening prompts the server or Library sent before `synthetic` was stored. */
+const LEGACY_OPENING = [/^Teach me .* Target level [45]\/5\./s, /^Review drill: /];
+
+/**
+ * Whether `events[index]` is a prompt the server sent for the learner (a course's or a
+ * review's opening), which views hide: marked `synthetic`, or, in histories stored before
+ * that flag, a first event worded like one.
+ */
+export function isSyntheticAnswer(event: StoredEvent, index: number): boolean {
+  if (event.type !== "user-answer") return false;
+  return (
+    event.synthetic === true || (index === 0 && LEGACY_OPENING.some((re) => re.test(event.text)))
+  );
+}
+
 /**
  * Groups a session's events into Notebook cells (spec §3): a cell starts at each
  * `question` and holds the lessons and text before it, the question, then the
@@ -65,6 +80,8 @@ export function groupCells(
         return startQuestion(c, event.question);
       }
       case "user-answer": {
+        // A hidden prompt ends what came before it (a failed opening) without an answer.
+        if (isSyntheticAnswer(event, index)) return close();
         const c = open(index);
         if (!c.prompt) promoteLastText(c);
         c.answer = { text: event.text, at: event.at };

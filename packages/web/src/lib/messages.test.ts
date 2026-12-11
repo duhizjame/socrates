@@ -21,3 +21,20 @@ describe("toMessages", () => {
     expect(new Set(msgs.map((m) => m.key)).size).toBe(4);
   });
 });
+
+describe("toMessages synthetic prompts", () => {
+  it("shows no bubble for synthetic or legacy opening prompts", () => {
+    const events: StoredEvent[] = [
+      { type: "user-answer", text: "Review drill: …", at: AT },
+      { type: "error", message: "usage limit" },
+      { type: "user-answer", text: "Review drill: …", at: AT, synthetic: true },
+      { type: "text", text: "Q?" },
+      { type: "turn-end" },
+      { type: "user-answer", text: "A", at: AT },
+    ];
+    const msgs = toMessages(events);
+    expect(msgs.map((m) => m.from)).toEqual(["tutor", "tutor", "user"]);
+    expect(msgs[0]).toMatchObject({ parts: [events[1]] });
+    expect(msgs[1]).toMatchObject({ parts: [events[3]] });
+  });
+});
