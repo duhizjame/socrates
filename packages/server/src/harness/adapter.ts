@@ -23,6 +23,10 @@ export interface HarnessAdapter {
   /** Streams the turn's events; always ends with `turn-end` or `error`. */
   runTurn(opts: TurnOptions): AsyncIterable<TutorEvent>;
   health(): Promise<Health>;
+  /** Stops and evicts any warm CLI process for `sessionId`. */
+  closeSession?(sessionId: string): Promise<void>;
+  /** Stops and evicts all warm CLI processes (called on server shutdown). */
+  close?(): Promise<void>;
 }
 
 export const CANCELLED: TutorEvent = { type: "error", message: "cancelled" };

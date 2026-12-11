@@ -9,14 +9,16 @@ export interface Config {
   port: number;
   dataDir: string;
   turnTimeoutMs: number;
+  sessionIdleMs: number;
   harness: "claude" | "agy" | "fake";
   agyModel?: string;
 }
 
 /**
  * Server config from env: `HOST` (default 127.0.0.1; the container sets 0.0.0.0),
- * `PORT` (4747), `DATA_DIR` (<repo>/data), `TURN_TIMEOUT_MS` (5 min), `HARNESS`
- * (`claude` | `agy` | `fake`), `AGY_MODEL` (optional model override for `HARNESS=agy`).
+ * `PORT` (4747), `DATA_DIR` (<repo>/data), `TURN_TIMEOUT_MS` (5 min), `SESSION_IDLE_MS`
+ * (15 min), `HARNESS` (`claude` | `agy` | `fake`), `AGY_MODEL` (optional model override
+ * for `HARNESS=agy`).
  */
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const harness = env.HARNESS ?? "claude";
@@ -29,6 +31,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     port: positiveInt(env, "PORT", 4747),
     dataDir: env.DATA_DIR ? resolve(env.DATA_DIR) : join(REPO_ROOT, "data"),
     turnTimeoutMs: positiveInt(env, "TURN_TIMEOUT_MS", 300_000),
+    sessionIdleMs: positiveInt(env, "SESSION_IDLE_MS", 900_000),
     harness,
     ...(agyModel ? { agyModel } : {}),
   };

@@ -6,8 +6,8 @@ import type { Health, TutorEvent } from "@socrates/protocol";
 import { uiMcpConfig } from "@socrates/ui-mcp/config";
 import { parseLine } from "../stream/parse.js";
 import { type HarnessAdapter, type TurnOptions, tutorDirFor } from "./adapter.js";
-import { claudeTurnArgs } from "./claude-args.js";
-import { runJsonlTurn } from "./spawn-jsonl.js";
+import { claudeSessionArgs, claudeUserMessage } from "./claude-args.js";
+import { JsonlSessionPool } from "./jsonl-pool.js";
 import { renderUiProtocol } from "./ui-protocol.js";
 
 const run = promisify(execFile);
@@ -23,47 +23,63 @@ export interface ClaudeCliOptions {
   /** The `prompt/ui-protocol.md` template, rendered with claude's tool names. */
   systemPromptPath: string;
   timeoutMs: number;
+  /** Idle TTL before a warm `claude` process is evicted (default 15 min). */
+  idleMs?: number;
   env?: NodeJS.ProcessEnv;
   log?: (message: string) => void;
 }
 
-/** Runs one `claude -p` process per turn (spec §2, §3) and maps failures per spec §5. */
+/** Keeps one warm `claude -p --input-format stream-json` process per active session. */
 export class ClaudeCliAdapter implements HarnessAdapter {
   private readonly bin: string;
   private readonly log: (message: string) => void;
+  private readonly pool: JsonlSessionPool;
   /** The rendered UI protocol file, written once per adapter. */
   private systemPrompt?: Promise<string>;
 
   constructor(private readonly opts: ClaudeCliOptions) {
     this.bin = opts.bin ?? "claude";
     this.log = opts.log ?? console.warn;
+    this.pool = new JsonlSessionPool({ name: "claude", idleMs: opts.idleMs });
   }
 
   async *runTurn(turn: TurnOptions): AsyncGenerator<TutorEvent> {
-    const [mcpConfigPath, systemPromptPath] = await Promise.all([
-      this.writeMcpConfig(turn),
-      (this.systemPrompt ??= this.writeSystemPrompt().catch((error: unknown) => {
-        this.systemPrompt = undefined; // retry next turn
-        throw error;
-      })),
-    ]);
-    yield* runJsonlTurn({
-      name: "claude",
-      bin: this.bin,
-      args: claudeTurnArgs({
-        input: turn.input,
-        sessionId: turn.sessionId,
-        isFirst: turn.isFirst,
-        mcpConfigPath,
-        systemPromptPath,
-        contextDir: turn.contextDir,
-      }),
-      cwd: turn.cwd,
-      env: this.opts.env,
+    yield* this.pool.runTurn({
+      sessionId: turn.sessionId,
       timeoutMs: this.opts.timeoutMs,
       signal: turn.signal,
-      onLine: (line) => parseLine(line, this.log),
+      stdinLine: claudeUserMessage(turn.input),
+      spawn: async () => {
+        const [mcpConfigPath, systemPromptPath] = await Promise.all([
+          this.writeMcpConfig(turn),
+          (this.systemPrompt ??= this.writeSystemPrompt().catch((error: unknown) => {
+            this.systemPrompt = undefined; // retry next turn
+            throw error;
+          })),
+        ]);
+        return {
+          bin: this.bin,
+          args: claudeSessionArgs({
+            sessionId: turn.sessionId,
+            isFirst: turn.isFirst,
+            mcpConfigPath,
+            systemPromptPath,
+            contextDir: turn.contextDir,
+          }),
+          cwd: turn.cwd,
+          env: this.opts.env,
+        };
+      },
+      createLineHandler: () => (line) => parseLine(line, this.log),
     });
+  }
+
+  closeSession(sessionId: string): Promise<void> {
+    return this.pool.closeSession(sessionId);
+  }
+
+  close(): Promise<void> {
+    return this.pool.close();
   }
 
   async health(): Promise<Health> {

@@ -9,7 +9,7 @@ const BUILTIN_TOOLS = ["Read", "Glob", "Grep", "WebSearch", "WebFetch", "Skill"]
 /** Belt and braces on top of `--tools`: never allowed, even if a setting re-enables them. */
 const DISALLOWED_TOOLS = ["Bash", "Edit", "Write", "NotebookEdit"];
 
-/** Constant argv tail shared by every turn. */
+/** Constant argv tail shared by every persistent session process. */
 const FIXED_ARGS = [
   "--output-format",
   "stream-json",
@@ -29,10 +29,9 @@ const FIXED_ARGS = [
   "default",
 ];
 
-export interface ClaudeTurnArgs {
-  input: string;
+export interface ClaudeSessionArgs {
   sessionId: string;
-  /** First turn creates the CLI session with this id; later turns resume it. */
+  /** First cold start creates the CLI session with this id; later cold starts resume it. */
   isFirst: boolean;
   mcpConfigPath: string;
   systemPromptPath: string;
@@ -40,11 +39,17 @@ export interface ClaudeTurnArgs {
   contextDir?: string;
 }
 
-/** argv (without the executable) for one `claude -p` turn, as in spec §3. */
-export function claudeTurnArgs(a: ClaudeTurnArgs): string[] {
+/**
+ * argv (without the executable) for a persistent `claude -p --input-format stream-json`
+ * session process. Verified against live `claude` CLI: `-p --input-format stream-json
+ * --output-format stream-json` reads one NDJSON user message per turn from stdin and stays
+ * alive across turns until stdin closes or the process is stopped.
+ */
+export function claudeSessionArgs(a: ClaudeSessionArgs): string[] {
   return [
     "-p",
-    a.input,
+    "--input-format",
+    "stream-json",
     ...(a.isFirst ? ["--session-id", a.sessionId] : ["--resume", a.sessionId]),
     "--mcp-config",
     a.mcpConfigPath,
@@ -53,4 +58,16 @@ export function claudeTurnArgs(a: ClaudeTurnArgs): string[] {
     ...(a.contextDir ? ["--add-dir", a.contextDir] : []),
     ...FIXED_ARGS,
   ];
+}
+
+/**
+ * Serializes one learner turn as a Claude `--input-format stream-json` stdin NDJSON line.
+ * Wire format verified against live `claude` CLI:
+ * `{"type":"user","message":{"role":"user","content":"..."}}`.
+ */
+export function claudeUserMessage(content: string): string {
+  return JSON.stringify({
+    type: "user",
+    message: { role: "user", content },
+  });
 }

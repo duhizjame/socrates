@@ -433,6 +433,33 @@ describe("turn pipeline over ws", () => {
     await start([]);
   });
 
+  it("calls harness.close() on shutdown after running turns finish", async () => {
+    await app.close();
+    store = new Store(mkdtempSync(join(tmpdir(), "socrates-http-")), () => {});
+    const events: string[] = [];
+    const tracked: HarnessAdapter = {
+      async *runTurn({ signal }) {
+        events.push("turn-start");
+        await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+        events.push("turn-aborted");
+        yield { type: "error", message: "cancelled" };
+      },
+      health: async () => ({ ok: true }),
+      close: async () => {
+        events.push("harness-close");
+      },
+    };
+    app = await buildApp({ store, harness: tracked, now: () => clock, logger: false });
+    await app.ready();
+    const meta = await createSession();
+    const client = await connect();
+    client.send({ type: "answer", sessionId: meta.id, text: "first" });
+    await new Promise((r) => setTimeout(r, 20));
+    await app.close();
+    expect(events).toEqual(["turn-start", "turn-aborted", "harness-close"]);
+    await start([]);
+  });
+
   it("accepts the next answer as soon as turn-end arrives, even while the process exits", async () => {
     await app.close();
     store = new Store(mkdtempSync(join(tmpdir(), "socrates-http-")), () => {});
@@ -796,6 +823,21 @@ describe("DELETE /api/sessions/:id", () => {
     const meta = await createSession();
     expect((await del(meta.id, { origin: "https://evil.example" })).statusCode).toBe(403);
     expect(await store.getMeta(meta.id)).not.toBeNull();
+  });
+
+  it("calls harness.closeSession(id) before removing the session directory", async () => {
+    const meta = await createSession();
+    let dirExistedDuringClose: boolean | undefined;
+    let closedId: string | undefined;
+    (harness as HarnessAdapter).closeSession = async (id: string) => {
+      closedId = id;
+      dirExistedDuringClose = existsSync(store.workDir(id));
+    };
+
+    expect((await del(meta.id)).statusCode).toBe(204);
+    expect(closedId).toBe(meta.id);
+    expect(dirExistedDuringClose).toBe(true);
+    expect(existsSync(store.workDir(meta.id))).toBe(false);
   });
 });
 

@@ -1,16 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { agyTurnArgs } from "./agy-args.js";
-import { claudeTurnArgs } from "./claude-args.js";
+import { agySessionArgs } from "./agy-args.js";
+import { claudeSessionArgs } from "./claude-args.js";
 
 const flag = (args: string[], name: string) => args[args.indexOf(name) + 1];
 
-describe("claudeTurnArgs", () => {
-  const args = claudeTurnArgs({
-    input: "Teach me SQL",
+describe("claudeSessionArgs", () => {
+  const args = claudeSessionArgs({
     sessionId: "11111111-1111-4111-8111-111111111111",
     isFirst: true,
     mcpConfigPath: "/cfg/ui-mcp.json",
     systemPromptPath: "/cfg/ui-protocol.md",
+  });
+
+  it("enables stream-json input and output without an inline prompt", () => {
+    expect(args[0]).toBe("-p");
+    expect(flag(args, "--input-format")).toBe("stream-json");
+    expect(flag(args, "--output-format")).toBe("stream-json");
+    expect(args).toContain("--strict-mcp-config");
   });
 
   it("offers only read-only built-in tools", () => {
@@ -41,11 +47,17 @@ describe("claudeTurnArgs", () => {
   });
 });
 
-describe("agyTurnArgs", () => {
-  const args = agyTurnArgs({ input: "Teach me SQL" });
+describe("agySessionArgs", () => {
+  const args = agySessionArgs({});
   const settings = JSON.parse(flag(args, "--settings")!) as {
     permissions: { allow: string[]; deny: string[] };
   };
+
+  it("enables stream-json input and output without -p", () => {
+    expect(args).not.toContain("-p");
+    expect(flag(args, "--input-format")).toBe("stream-json");
+    expect(flag(args, "--output-format")).toBe("stream-json");
+  });
 
   it("denies shell commands, file writes and edits", () => {
     expect(settings.permissions.deny).toEqual(["command(*)", "write_file(*)", "edit_file(*)"]);

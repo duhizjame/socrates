@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TutorEvent } from "@socrates/protocol";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { ClaudeCliAdapter, FakeHarness, type HarnessAdapter, type TurnOptions } from "./index.js";
 
 const FAKE_CLAUDE = fileURLToPath(new URL("../../test/fake-claude.mjs", import.meta.url));
@@ -13,15 +13,23 @@ const fixture = (name: string) =>
 const MCP_CONFIG_DIR = mkdtempSync(join(tmpdir(), "socrates-mcp-"));
 const SYSTEM_PROMPT = fileURLToPath(new URL("../../../../prompt/ui-protocol.md", import.meta.url));
 
-function adapter(env: Record<string, string>, timeoutMs = 10_000) {
-  return new ClaudeCliAdapter({
+const adapters: ClaudeCliAdapter[] = [];
+afterEach(async () => {
+  await Promise.all(adapters.splice(0).map((a) => a.close()));
+});
+
+function adapter(env: Record<string, string>, timeoutMs = 10_000, idleMs = 60_000) {
+  const a = new ClaudeCliAdapter({
     bin: FAKE_CLAUDE,
     mcpConfigDir: MCP_CONFIG_DIR,
     systemPromptPath: SYSTEM_PROMPT,
     timeoutMs,
+    idleMs,
     env: { ...process.env, ...env },
     log: () => {},
   });
+  adapters.push(a);
+  return a;
 }
 
 function turn(overrides: Partial<TurnOptions> = {}): TurnOptions {
@@ -47,29 +55,117 @@ const types = (events: TutorEvent[]) =>
 
 describe("ClaudeCliAdapter", () => {
   it("streams parsed events from a successful turn, with production argv and cwd", async () => {
-    const argvFile = join(mkdtempSync(join(tmpdir(), "socrates-argv-")), "argv.json");
+    const dir = mkdtempSync(join(tmpdir(), "socrates-argv-"));
+    const argvFile = join(dir, "argv.json");
+    const stdinFile = join(dir, "stdin.jsonl");
     const opts = turn();
     const events = await collect(
       adapter({
         FAKE_CLAUDE_FIXTURE: fixture("diagnostic-first-turn"),
         FAKE_CLAUDE_ARGV: argvFile,
+        FAKE_CLAUDE_STDIN: stdinFile,
       }),
       opts,
     );
     expect(types(events)).toEqual(["tool-activity", "question", "text", "turn-end"]);
 
     const { args, cwd } = JSON.parse(readFileSync(argvFile, "utf8"));
-    expect(args.slice(0, 4)).toEqual(["-p", "Teach me SQL", "--session-id", opts.sessionId]);
+    expect(args.slice(0, 5)).toEqual([
+      "-p",
+      "--input-format",
+      "stream-json",
+      "--session-id",
+      opts.sessionId,
+    ]);
     expect(args).toContain("--strict-mcp-config");
     const mcpConfigPath = args[args.indexOf("--mcp-config") + 1];
     expect(mcpConfigPath).toBe(join(MCP_CONFIG_DIR, `${opts.sessionId}.json`));
     expect(cwd).toMatch(/socrates-turn-/);
+
+    const stdinLines = readFileSync(stdinFile, "utf8").trim().split("\n");
+    expect(stdinLines).toEqual([
+      JSON.stringify({ type: "user", message: { role: "user", content: "Teach me SQL" } }),
+    ]);
 
     // The appended protocol names the tools as claude shows them, with no template left.
     const prompt = readFileSync(args[args.indexOf("--append-system-prompt-file") + 1], "utf8");
     expect(prompt).toContain("`mcp__ui__ask_question`");
     expect(prompt).toContain("`mcp__ui__create_tutor_file`");
     expect(prompt).not.toContain("{{");
+  });
+
+  it("reuses one warm process across consecutive turns (AC-1)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "socrates-warm-"));
+    const spawnsFile = join(dir, "spawns.log");
+    const stdinFile = join(dir, "stdin.jsonl");
+    const h = adapter({
+      FAKE_CLAUDE_FIXTURES: [fixture("diagnostic-first-turn"), fixture("answer-plain")].join(","),
+      FAKE_CLAUDE_SPAWNS: spawnsFile,
+      FAKE_CLAUDE_STDIN: stdinFile,
+    });
+    const base = turn();
+    const t1 = await collect(h, { ...base, input: "first turn", isFirst: true });
+    const t2 = await collect(h, { ...base, input: "second turn", isFirst: false });
+
+    expect(types(t1)).toEqual(["tool-activity", "question", "text", "turn-end"]);
+    expect(types(t2)).toEqual(["text", "question", "text", "turn-end"]);
+    expect(readFileSync(spawnsFile, "utf8").trim().split("\n")).toHaveLength(1);
+    expect(readFileSync(stdinFile, "utf8").trim().split("\n")).toEqual([
+      JSON.stringify({ type: "user", message: { role: "user", content: "first turn" } }),
+      JSON.stringify({ type: "user", message: { role: "user", content: "second turn" } }),
+    ]);
+  });
+
+  it("evicts idle warm process after idleMs and respawns with --resume (AC-2)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "socrates-idle-"));
+    const argvFile = join(dir, "argv.json");
+    const spawnsFile = join(dir, "spawns.log");
+    const h = adapter(
+      {
+        FAKE_CLAUDE_FIXTURE: fixture("answer-plain"),
+        FAKE_CLAUDE_ARGV: argvFile,
+        FAKE_CLAUDE_SPAWNS: spawnsFile,
+      },
+      10_000,
+      80,
+    );
+    const base = turn();
+    await collect(h, { ...base, isFirst: true });
+    const pid1 = JSON.parse(readFileSync(argvFile, "utf8")).pid as number;
+
+    await new Promise((r) => setTimeout(r, 200));
+    await collect(h, { ...base, isFirst: false, input: "after idle" });
+
+    const spawns = readFileSync(spawnsFile, "utf8").trim().split("\n");
+    expect(spawns).toHaveLength(2);
+    const { args, pid } = JSON.parse(readFileSync(argvFile, "utf8")) as {
+      args: string[];
+      pid: number;
+    };
+    expect(pid).not.toBe(pid1);
+    expect(args.slice(3, 5)).toEqual(["--resume", base.sessionId]);
+  });
+
+  it("recovers with --resume if a warm process dies between turns (AC-4)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "socrates-dead-"));
+    const argvFile = join(dir, "argv.json");
+    const spawnsFile = join(dir, "spawns.log");
+    const h = adapter({
+      FAKE_CLAUDE_FIXTURE: fixture("answer-plain"),
+      FAKE_CLAUDE_ARGV: argvFile,
+      FAKE_CLAUDE_SPAWNS: spawnsFile,
+    });
+    const base = turn();
+    await collect(h, { ...base, isFirst: true });
+    const pid1 = JSON.parse(readFileSync(argvFile, "utf8")).pid as number;
+    process.kill(pid1, "SIGKILL");
+    await new Promise((r) => setTimeout(r, 50));
+
+    const t2 = await collect(h, { ...base, isFirst: false, input: "after crash" });
+    expect(types(t2)).toEqual(["text", "question", "text", "turn-end"]);
+    expect(readFileSync(spawnsFile, "utf8").trim().split("\n")).toHaveLength(2);
+    const { args } = JSON.parse(readFileSync(argvFile, "utf8")) as { args: string[] };
+    expect(args.slice(3, 5)).toEqual(["--resume", base.sessionId]);
   });
 
   it("writes a per-session MCP config whose tutor dir is <workDir>/tutor-data", async () => {
@@ -100,7 +196,7 @@ describe("ClaudeCliAdapter", () => {
       opts,
     );
     const { args } = JSON.parse(readFileSync(argvFile, "utf8"));
-    expect(args.slice(2, 4)).toEqual(["--resume", opts.sessionId]);
+    expect(args.slice(3, 5)).toEqual(["--resume", opts.sessionId]);
     expect(args).not.toContain("--add-dir");
   });
 

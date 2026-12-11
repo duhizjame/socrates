@@ -2,9 +2,8 @@
 export const AGY_UI_PLUGIN_NAME = "socrates-ui";
 export const AGY_UI_MCP_SERVER = `${AGY_UI_PLUGIN_NAME}_ui`;
 
-export interface AgyTurnArgs {
-  input: string;
-  /** Existing agy conversation id to resume; omitted on the first turn. */
+export interface AgySessionArgs {
+  /** Existing agy conversation id to resume; omitted on the first cold start. */
   conversationId?: string;
   /** Optional read-only reference directory exposed via `--add-dir`. */
   contextDir?: string;
@@ -23,11 +22,16 @@ const AGY_SETTINGS = JSON.stringify({
   },
 });
 
-/** argv (without the executable) for one `agy -p` turn. */
-export function agyTurnArgs(a: AgyTurnArgs): string[] {
+/**
+ * argv (without the executable) for a persistent `agy --input-format stream-json` session
+ * process. Verified against live `agy` CLI: `--input-format stream-json --output-format
+ * stream-json` (without `-p`) reads one NDJSON user message per turn from stdin and stays
+ * alive across turns until stdin closes or the process is stopped.
+ */
+export function agySessionArgs(a: AgySessionArgs): string[] {
   return [
-    "-p",
-    a.input,
+    "--input-format",
+    "stream-json",
     "--output-format",
     "stream-json",
     "--dangerously-skip-permissions",
@@ -37,4 +41,16 @@ export function agyTurnArgs(a: AgyTurnArgs): string[] {
     ...(a.contextDir ? ["--add-dir", a.contextDir] : []),
     ...(a.model ? ["--model", a.model] : []),
   ];
+}
+
+/**
+ * Serializes one learner turn as an Agy `--input-format stream-json` stdin NDJSON line.
+ * Wire format verified against live `agy` CLI:
+ * `{"event":"user","message":{"role":"user","content":"..."}}`.
+ */
+export function agyUserMessage(content: string): string {
+  return JSON.stringify({
+    event: "user",
+    message: { role: "user", content },
+  });
 }

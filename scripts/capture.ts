@@ -12,7 +12,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { claudeTurnArgs } from "@socrates/server/harness/claude-args";
+import { claudeSessionArgs, claudeUserMessage } from "@socrates/server/harness/claude-args";
 import { renderUiProtocol } from "@socrates/server/harness/ui-protocol";
 import { uiMcpConfig } from "@socrates/ui-mcp/config";
 
@@ -41,8 +41,7 @@ writeFileSync(
   await renderUiProtocol(join(root, "prompt", "ui-protocol.md"), "claude"),
 );
 
-const args = claudeTurnArgs({
-  input,
+const args = claudeSessionArgs({
   sessionId,
   isFirst: !values.resume,
   mcpConfigPath,
@@ -51,7 +50,8 @@ const args = claudeTurnArgs({
 
 console.error(`session ${sessionId} → fixtures/${name}.jsonl`);
 const started = Date.now();
-const child = spawn("claude", args, { cwd, stdio: ["ignore", "pipe", "inherit"] });
+const child = spawn("claude", args, { cwd, stdio: ["pipe", "pipe", "inherit"] });
+child.stdin.end(`${claudeUserMessage(input)}\n`);
 let stdout = "";
 child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
 
