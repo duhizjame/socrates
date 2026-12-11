@@ -10,6 +10,28 @@ Socrates is a local web UI for the `socratic-tutor` Claude Code skill. It drives
 
 ---
 
+## Screenshots
+
+### Library view
+
+Start a new diagnostic (with an optional read-only context folder), resume active courses, or run a cross-course spaced-review session.
+
+![Socrates library view showing course launcher, active courses, and spaced-review queue](docs/assets/library-view.png)
+
+### Notebook view
+
+Browse subskills as chapters alongside observed misconceptions and structured study notes.
+
+![Socrates notebook view showing subskill chapters and misconceptions](docs/assets/notebook-view.png)
+
+### Chat view
+
+Work through Socratic questions and challenges in a linear transcript paired with the live skill map.
+
+![Socrates chat view showing a Socratic question prompt and the live skill map](docs/assets/chat-view.png)
+
+---
+
 ## Quick start (Docker)
 
 ### Prerequisites
