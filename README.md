@@ -163,6 +163,7 @@ Claude Code's own CLI transcripts live in `~/.claude` for local dev, and in the 
 | `PORT`                    | `4747`                            | Port the Fastify server listens on.                                                                                 |
 | `DATA_DIR`                | `./data` (`/data` in Docker)      | Directory for sessions, review state, work dirs, and `ui-mcp.json`.                                                 |
 | `TURN_TIMEOUT_MS`         | `300000` (5 min)                  | Per-turn timeout in milliseconds before `claude -p` is terminated.                                                  |
+| `SESSION_IDLE_MS`         | `900000` (15 min)                 | Idle TTL in milliseconds before a warm CLI session process is evicted; the next turn resumes via `--resume`.        |
 | `HARNESS`                 | `claude`                          | Harness implementation: `claude` (Claude Code CLI), `agy` (Antigravity CLI), or `fake` (fixture replay for UI dev). |
 | `AGY_MODEL`               | —                                 | Optional model override passed to `agy --model` when `HARNESS=agy`.                                                 |
 | `CLAUDE_CODE_OAUTH_TOKEN` | —                                 | OAuth token from `claude setup-token` (Docker authentication; the container does not use host credentials).         |

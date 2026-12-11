@@ -12,16 +12,18 @@ describe("loadConfig", () => {
       port: 4747,
       dataDir: join(REPO_ROOT, "data"),
       turnTimeoutMs: 300_000,
+      sessionIdleMs: 900_000,
       harness: "claude",
     });
   });
 
-  it("reads PORT, HOST, DATA_DIR, TURN_TIMEOUT_MS, HARNESS and AGY_MODEL", () => {
+  it("reads PORT, HOST, DATA_DIR, TURN_TIMEOUT_MS, SESSION_IDLE_MS, HARNESS and AGY_MODEL", () => {
     const config = loadConfig({
       PORT: "8080",
       HOST: "0.0.0.0",
       DATA_DIR: "rel/data",
       TURN_TIMEOUT_MS: "1000",
+      SESSION_IDLE_MS: "60000",
       HARNESS: "agy",
       AGY_MODEL: "gemini-4-neon-medium",
     });
@@ -30,6 +32,7 @@ describe("loadConfig", () => {
       port: 8080,
       dataDir: join(process.cwd(), "rel/data"),
       turnTimeoutMs: 1000,
+      sessionIdleMs: 60_000,
       harness: "agy",
       agyModel: "gemini-4-neon-medium",
     });
@@ -38,6 +41,9 @@ describe("loadConfig", () => {
   it("rejects invalid values with the variable name", () => {
     expect(() => loadConfig({ PORT: "abc" })).toThrow(/PORT/);
     expect(() => loadConfig({ TURN_TIMEOUT_MS: "0" })).toThrow(/TURN_TIMEOUT_MS/);
+    expect(() => loadConfig({ SESSION_IDLE_MS: "0" })).toThrow(/SESSION_IDLE_MS/);
+    expect(() => loadConfig({ SESSION_IDLE_MS: "-1" })).toThrow(/SESSION_IDLE_MS/);
+    expect(() => loadConfig({ SESSION_IDLE_MS: "abc" })).toThrow(/SESSION_IDLE_MS/);
     expect(() => loadConfig({ HARNESS: "codex" })).toThrow(/HARNESS/);
   });
 });

@@ -28,6 +28,7 @@ async function createHarness(config: Config): Promise<HarnessAdapter> {
     return new AgyCliAdapter({
       systemPromptPath: join(REPO_ROOT, "prompt", "ui-protocol.md"),
       timeoutMs: config.turnTimeoutMs,
+      idleMs: config.sessionIdleMs,
       model: config.agyModel,
     });
   }
@@ -36,6 +37,7 @@ async function createHarness(config: Config): Promise<HarnessAdapter> {
     mcpConfigDir: join(config.dataDir, "mcp"),
     systemPromptPath: join(REPO_ROOT, "prompt", "ui-protocol.md"),
     timeoutMs: config.turnTimeoutMs,
+    idleMs: config.sessionIdleMs,
   });
 }
 

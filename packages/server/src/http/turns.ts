@@ -176,6 +176,7 @@ export class TurnRunner {
       const turn = this.running.get(sessionId);
       turn?.controller.abort(DELETED);
       await turn?.done;
+      await this.opts.harness.closeSession?.(sessionId);
       await remove();
       this.started.delete(sessionId);
     } finally {
@@ -192,6 +193,7 @@ export class TurnRunner {
     const turns = [...this.running.values()];
     for (const t of turns) t.controller.abort(SHUTDOWN);
     await Promise.all(turns.map((t) => t.done));
+    await this.opts.harness.close?.();
   }
 
   /**

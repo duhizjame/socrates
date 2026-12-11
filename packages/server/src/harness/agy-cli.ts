@@ -7,8 +7,8 @@ import type { Health, TutorEvent } from "@socrates/protocol";
 import { uiMcpConfig } from "@socrates/ui-mcp/config";
 import { AgyStreamParser } from "../stream/parse-agy.js";
 import { type HarnessAdapter, type TurnOptions, tutorDirFor } from "./adapter.js";
-import { AGY_UI_MCP_SERVER, AGY_UI_PLUGIN_NAME, agyTurnArgs } from "./agy-args.js";
-import { runJsonlTurn } from "./spawn-jsonl.js";
+import { AGY_UI_MCP_SERVER, AGY_UI_PLUGIN_NAME, agySessionArgs, agyUserMessage } from "./agy-args.js";
+import { JsonlSessionPool } from "./jsonl-pool.js";
 import { renderUiProtocol } from "./ui-protocol.js";
 
 const run = promisify(execFile);
@@ -33,60 +33,82 @@ export interface AgyCliOptions {
   /** The `prompt/ui-protocol.md` template, rendered with agy's tool names. */
   systemPromptPath: string;
   timeoutMs: number;
+  /** Idle TTL before a warm `agy` process is evicted (default 15 min). */
+  idleMs?: number;
   model?: string;
   env?: NodeJS.ProcessEnv;
   log?: (message: string) => void;
 }
 
-/** Runs one `agy -p` process per turn and maps its stream-json output to TutorEvents. */
+interface AgyProcessContext {
+  readonly eventLog: UiEventLogReader;
+  savedConversationId?: string;
+}
+
+/** Keeps one warm `agy --input-format stream-json` process per active session. */
 export class AgyCliAdapter implements HarnessAdapter {
   private readonly bin: string;
   private readonly log: (message: string) => void;
+  private readonly pool: JsonlSessionPool<AgyProcessContext>;
 
   constructor(private readonly opts: AgyCliOptions) {
     this.bin = opts.bin ?? "agy";
     this.log = opts.log ?? console.warn;
+    this.pool = new JsonlSessionPool<AgyProcessContext>({ name: "agy", idleMs: opts.idleMs });
   }
 
   async *runTurn(turn: TurnOptions): AsyncGenerator<TutorEvent> {
-    const eventLogPath = join(turn.stateDir, UI_EVENT_LOG_FILE);
-    await mkdir(turn.stateDir, { recursive: true });
-    await moveLegacyState(turn);
-    await Promise.all([this.stagePlugin(turn, eventLogPath), writeFile(eventLogPath, "")]);
-    const conversationId = turn.isFirst ? undefined : await readConversationId(turn.stateDir);
-    const eventLog = new UiEventLogReader(eventLogPath);
-    // Created before the spawn: it times the turn.
-    const parser = new AgyStreamParser(this.log, (name, streamed) => eventLog.take(name, streamed));
-
-    let savedConversationId = conversationId;
-    try {
-      yield* runJsonlTurn({
-        name: "agy",
-        bin: this.bin,
-        args: agyTurnArgs({
-          input: turn.input,
-          conversationId,
-          contextDir: turn.contextDir,
-          model: this.opts.model,
-        }),
-        cwd: turn.cwd,
-        env: this.opts.env,
-        timeoutMs: this.opts.timeoutMs,
-        signal: turn.signal,
-        onLine: async (line) => {
+    yield* this.pool.runTurn({
+      sessionId: turn.sessionId,
+      timeoutMs: this.opts.timeoutMs,
+      signal: turn.signal,
+      stdinLine: agyUserMessage(turn.input),
+      spawn: async () => {
+        const eventLogPath = join(turn.stateDir, UI_EVENT_LOG_FILE);
+        await mkdir(turn.stateDir, { recursive: true });
+        await moveLegacyState(turn);
+        await Promise.all([this.stagePlugin(turn, eventLogPath), writeFile(eventLogPath, "")]);
+        const conversationId = turn.isFirst ? undefined : await readConversationId(turn.stateDir);
+        const eventLog = new UiEventLogReader(eventLogPath);
+        return {
+          bin: this.bin,
+          args: agySessionArgs({
+            conversationId,
+            contextDir: turn.contextDir,
+            model: this.opts.model,
+          }),
+          cwd: turn.cwd,
+          env: this.opts.env,
+          context: { eventLog, savedConversationId: conversationId },
+          onDispose: () => eventLog.close(),
+        };
+      },
+      createLineHandler: (ctx) => {
+        // Fresh parser per turn so per-turn duration and text blocks reset cleanly, while
+        // `ctx.eventLog` retains its byte offset across warm turns on the same process.
+        const parser = new AgyStreamParser(this.log, (name, streamed) =>
+          ctx.eventLog.take(name, streamed),
+        );
+        return async (line) => {
           // ui-mcp logs a call before agy reports it: catch up before parsing the report.
-          if (line.includes('"call_mcp_tool"')) await eventLog.refresh();
+          if (line.includes('"call_mcp_tool"')) await ctx.eventLog.refresh();
           const parsed = parser.parseLine(line);
-          if (parsed.conversationId && parsed.conversationId !== savedConversationId) {
-            savedConversationId = parsed.conversationId;
-            await writeConversationId(turn.stateDir, savedConversationId);
+          if (parsed.conversationId && parsed.conversationId !== ctx.savedConversationId) {
+            ctx.savedConversationId = parsed.conversationId;
+            await writeConversationId(turn.stateDir, ctx.savedConversationId);
           }
           return parsed.events;
-        },
-      });
-    } finally {
-      await eventLog.close();
-    }
+        };
+      },
+    });
+  }
+
+  closeSession(sessionId: string): Promise<void> {
+    return this.pool.closeSession(sessionId);
+  }
+
+  close(): Promise<void> {
+    return this.pool.close();
   }
 
   async health(): Promise<Health> {

@@ -3,21 +3,32 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TutorEvent } from "@socrates/protocol";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { AgyCliAdapter, type HarnessAdapter, type TurnOptions } from "./index.js";
 
 const FAKE_AGY = fileURLToPath(new URL("../../test/fake-agy.mjs", import.meta.url));
 const SYSTEM_PROMPT = fileURLToPath(new URL("../../../../prompt/ui-protocol.md", import.meta.url));
 
-function adapter(env: Record<string, string>, opts: { timeoutMs?: number; model?: string } = {}) {
-  return new AgyCliAdapter({
+const adapters: AgyCliAdapter[] = [];
+afterEach(async () => {
+  await Promise.all(adapters.splice(0).map((a) => a.close()));
+});
+
+function adapter(
+  env: Record<string, string>,
+  opts: { timeoutMs?: number; idleMs?: number; model?: string } = {},
+) {
+  const a = new AgyCliAdapter({
     bin: FAKE_AGY,
     systemPromptPath: SYSTEM_PROMPT,
     timeoutMs: opts.timeoutMs ?? 10_000,
+    idleMs: opts.idleMs ?? 60_000,
     model: opts.model,
     env: { ...process.env, ...env },
     log: () => {},
   });
+  adapters.push(a);
+  return a;
 }
 
 function turn(overrides: Partial<TurnOptions> = {}): TurnOptions {
@@ -72,10 +83,11 @@ describe("AgyCliAdapter", () => {
     expect(readdirSync(first.cwd).filter((f) => f.startsWith(".socrates"))).toEqual([]);
     expect(readdirSync(first.stateDir)).toContain("agy-conversation");
 
-    // First turn has no --resume, uses --dangerously-skip-permissions, allows Read/UI MCP, denies shell, writes and edits.
+    // First turn has no -p or --resume, uses --input-format stream-json, --dangerously-skip-permissions, allows Read/UI MCP, denies shell, writes and edits.
     const firstArgv = JSON.parse(readFileSync(argvFile, "utf8")) as { args: string[]; cwd: string };
-    expect(firstArgv.args.slice(0, 2)).toEqual(["-p", "Teach me SQL"]);
-    expect(firstArgv.args).toContain("--output-format");
+    expect(firstArgv.args).not.toContain("-p");
+    expect(firstArgv.args[firstArgv.args.indexOf("--input-format") + 1]).toBe("stream-json");
+    expect(firstArgv.args[firstArgv.args.indexOf("--output-format") + 1]).toBe("stream-json");
     expect(firstArgv.args).toContain("--dangerously-skip-permissions");
     expect(firstArgv.args).not.toContain("--mode");
     expect(firstArgv.args).not.toContain("--resume");
@@ -114,6 +126,85 @@ describe("AgyCliAdapter", () => {
       type: "lesson",
       lesson: { title: "Big Lesson", html: `<div>${"A".repeat(1200)}</div>` },
     });
+  });
+
+  it("reuses one warm process across turns and preserves untruncated ui-mcp payloads (AC-1, AC-6)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "socrates-agy-warm-"));
+    const spawnsFile = join(dir, "spawns.log");
+    const stdinFile = join(dir, "stdin.jsonl");
+    const h = adapter({
+      FAKE_AGY_MODE: "truncated-lesson",
+      FAKE_AGY_SPAWNS: spawnsFile,
+      FAKE_AGY_STDIN: stdinFile,
+    });
+    const base = turn();
+    const t1 = await collect(h, { ...base, input: "lesson 1", isFirst: true });
+    const t2 = await collect(h, { ...base, input: "lesson 2", isFirst: false });
+
+    expect(readFileSync(spawnsFile, "utf8").trim().split("\n")).toHaveLength(1);
+    expect(readFileSync(stdinFile, "utf8").trim().split("\n")).toEqual([
+      JSON.stringify({ event: "user", message: { role: "user", content: "lesson 1" } }),
+      JSON.stringify({ event: "user", message: { role: "user", content: "lesson 2" } }),
+    ]);
+    expect(t1.find((e) => e.type === "lesson")).toEqual({
+      type: "lesson",
+      lesson: { title: "Big Lesson", html: `<div>${"A".repeat(1200)}</div>` },
+    });
+    expect(t2.find((e) => e.type === "lesson")).toEqual({
+      type: "lesson",
+      lesson: { title: "Big Lesson 2", html: `<div>${"D".repeat(1200)}</div>` },
+    });
+    // Event log was not truncated on turn 2: both logged entries remain.
+    const logLines = readFileSync(join(base.stateDir, "agy-ui-events.jsonl"), "utf8")
+      .trim()
+      .split("\n");
+    expect(logLines).toHaveLength(2);
+  });
+
+  it("evicts idle warm process after idleMs and respawns with --resume (AC-2)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "socrates-agy-idle-"));
+    const argvFile = join(dir, "argv.json");
+    const spawnsFile = join(dir, "spawns.log");
+    const h = adapter(
+      { FAKE_AGY_ARGV: argvFile, FAKE_AGY_SPAWNS: spawnsFile, FAKE_AGY_CONV_ID: "agy-idle-1" },
+      { idleMs: 80 },
+    );
+    const base = turn();
+    await collect(h, { ...base, isFirst: true });
+    const pid1 = JSON.parse(readFileSync(argvFile, "utf8")).pid as number;
+
+    await new Promise((r) => setTimeout(r, 200));
+    await collect(h, { ...base, isFirst: false, input: "after idle" });
+
+    expect(readFileSync(spawnsFile, "utf8").trim().split("\n")).toHaveLength(2);
+    const { args, pid } = JSON.parse(readFileSync(argvFile, "utf8")) as {
+      args: string[];
+      pid: number;
+    };
+    expect(pid).not.toBe(pid1);
+    expect(args[args.indexOf("--resume") + 1]).toBe("agy-idle-1");
+  });
+
+  it("recovers with --resume when a warm process dies between turns (AC-4)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "socrates-agy-dead-"));
+    const argvFile = join(dir, "argv.json");
+    const spawnsFile = join(dir, "spawns.log");
+    const h = adapter({
+      FAKE_AGY_ARGV: argvFile,
+      FAKE_AGY_SPAWNS: spawnsFile,
+      FAKE_AGY_CONV_ID: "agy-dead-1",
+    });
+    const base = turn();
+    await collect(h, { ...base, isFirst: true });
+    const pid1 = JSON.parse(readFileSync(argvFile, "utf8")).pid as number;
+    process.kill(pid1, "SIGKILL");
+    await new Promise((r) => setTimeout(r, 50));
+
+    const t2 = await collect(h, { ...base, isFirst: false, input: "after crash" });
+    expect(types(t2)).toEqual(["text", "question", "turn-end"]);
+    expect(readFileSync(spawnsFile, "utf8").trim().split("\n")).toHaveLength(2);
+    const { args } = JSON.parse(readFileSync(argvFile, "utf8")) as { args: string[] };
+    expect(args[args.indexOf("--resume") + 1]).toBe("agy-dead-1");
   });
 
   it("pairs each UI call with its own logged payload when a call is retried", async () => {
