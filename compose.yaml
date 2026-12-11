@@ -4,10 +4,20 @@ services:
     ports:
       - "127.0.0.1:4747:4747"
     volumes:
-      - ~/.claude:/home/node/.claude
+      # Container Claude state (CLI session transcripts for --resume, settings) lives in a
+      # named volume, never the host ~/.claude, so nothing in the container can write hooks
+      # or settings back onto the host. Authenticate via .env (see .env.example).
+      - claude-state:/home/node/.claude
+      # Host skills (including socratic-tutor) are shared read-only.
+      - ~/.claude/skills:/home/node/.claude/skills:ro
       - ./data:/data
+      # Optional: expose a host project as a session contextDir, read-only, e.g.
+      # - ~/code/my-project:/context/my-project:ro
     env_file:
       - path: .env
         required: false
     environment:
       TURN_TIMEOUT_MS: ${TURN_TIMEOUT_MS:-300000}
+
+volumes:
+  claude-state:

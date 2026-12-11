@@ -15,20 +15,18 @@ Socrates is a local web UI for the `socratic-tutor` Claude Code skill. It drives
 ### Prerequisites
 
 - Docker and Docker Compose
-- The `socratic-tutor` skill installed under `~/.claude/skills/socratic-tutor` (as a real directory, not a symlink pointing outside `~/.claude` — see [Troubleshooting](#troubleshooting))
+- The `socratic-tutor` skill installed under `~/.claude/skills/socratic-tutor` (as a real directory, not a symlink pointing outside `~/.claude/skills` — see [Troubleshooting](#troubleshooting))
 
 ### 1. Configure authentication
 
-- **macOS (Keychain-backed Claude CLI login):** macOS stores Claude CLI credentials in the macOS Keychain, which a Linux container cannot read from `~/.claude`. Copy `.env.example` and provide a token:
+The container does **not** share your host `~/.claude` (only `~/.claude/skills`, read-only), so it cannot reuse a host `claude /login` session on any OS. Copy `.env.example` and provide a token:
 
-  ```bash
-  cp .env.example .env
-  claude setup-token
-  ```
+```bash
+cp .env.example .env
+claude setup-token
+```
 
-  Paste the token into `.env` as `CLAUDE_CODE_OAUTH_TOKEN=...` (or set `ANTHROPIC_API_KEY=...` for API billing).
-
-- **Linux (file-based credentials):** `compose.yaml` mounts `~/.claude` into `/home/node/.claude`, so an existing `claude /login` session on the host can often be reused directly without creating `.env`. If the health banner reports that Claude is not logged in, fall back to `.env` as above.
+Paste the token into `.env` as `CLAUDE_CODE_OAUTH_TOKEN=...` (or set `ANTHROPIC_API_KEY=...` for API billing).
 
 ### 2. Start Socrates
 
@@ -103,6 +101,8 @@ Socrates keeps all teaching logic inside the `socratic-tutor` skill. On each lea
 
 - **Localhost only:** `compose.yaml` binds the container port strictly to `127.0.0.1:4747` (and local dev defaults `HOST=127.0.0.1`).
 - **Non-root container:** the runtime image runs as the unprivileged `node` user with writable `/data` and `/home/node/.claude` directories.
+- **Container Claude state is isolated from the host:** `/home/node/.claude` is the named Docker volume `claude-state`, and only `~/.claude/skills` is bind-mounted, read-only. A prompt-injected tutor inside the container cannot write hooks or settings into your host `~/.claude/settings.json`.
+- **Read-only context directories in Docker:** to let a session read a host project (`contextDir`), mount it read-only and point the session at the container path, e.g. add `- ~/code/my-project:/context/my-project:ro` under `volumes:` in `compose.yaml` and use `/context/my-project` as the context directory.
 - **Sandboxed lessons:** tutor HTML is rendered inside an `<iframe sandbox="allow-scripts">` (never `allow-same-origin`) with a strict CSP (`default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'`). The frame document is assembled with `DOMParser`: every lesson `<meta>`, `<base>`, and `<noscript>` element is removed, lesson styles are merged into the frame `<head>`, and the lesson body is placed in a single wrapper, so link navigation, form submission, and all network access are blocked.
 
 ---
@@ -124,7 +124,9 @@ data/
 └── ui-mcp.json            # Generated MCP server config pointing to @socrates/ui-mcp
 ```
 
-Claude Code's own CLI transcripts live in `~/.claude` (mounted at `/home/node/.claude` in Docker). Because both `./data` and `~/.claude` persist outside the container, sessions resume cleanly across server and container restarts.
+Claude Code's own CLI transcripts live in `~/.claude` for local dev, and in the named Docker volume `claude-state` (mounted at `/home/node/.claude`) in Docker. Because both `./data` and that volume persist outside the container, sessions resume cleanly across server and container restarts (`docker compose restart`, or `down`/`up` without `-v`). Running `docker compose down -v` deletes the volume and with it the CLI transcripts, so existing sessions can no longer `--resume`.
+
+> **Upgrading from an older `compose.yaml` that mounted the host `~/.claude`:** CLI transcripts for sessions created before the switch live in the host `~/.claude/projects/` and are not visible in the new volume, so those sessions start a fresh CLI conversation on their next turn (Socrates' own `data/` history is unaffected).
 
 ---
 
@@ -138,16 +140,16 @@ Claude Code's own CLI transcripts live in `~/.claude` (mounted at `/home/node/.c
 | `TURN_TIMEOUT_MS` | `300000` (5 min) | Per-turn timeout in milliseconds before `claude -p` is terminated. |
 | `HARNESS` | `claude` | Harness implementation: `claude` (Claude Code CLI), `agy` (Antigravity CLI), or `fake` (fixture replay for UI dev). |
 | `AGY_MODEL` | — | Optional model override passed to `agy --model` when `HARNESS=agy`. |
-| `CLAUDE_CODE_OAUTH_TOKEN` | — | OAuth token from `claude setup-token` (for Docker when Keychain auth isn't available). |
+| `CLAUDE_CODE_OAUTH_TOKEN` | — | OAuth token from `claude setup-token` (Docker authentication; the container does not use host credentials). |
 | `ANTHROPIC_API_KEY` | — | Anthropic API key alternative to `CLAUDE_CODE_OAUTH_TOKEN`. |
 
 ---
 
 ## Troubleshooting
 
-### Health banner says Claude CLI is not logged in (Docker on macOS)
+### Health banner says Claude CLI is not logged in (Docker)
 
-On macOS, `claude /login` stores credentials in the macOS Keychain, which isn't accessible inside the Linux container even with `~/.claude` mounted. Generate a token on the host and pass it via `.env`:
+The container keeps its own Claude state in the `claude-state` volume and does not see host credentials (on macOS they live in the Keychain anyway). Generate a token on the host and pass it via `.env`:
 
 ```bash
 cp .env.example .env
@@ -158,7 +160,7 @@ docker compose up -d
 
 ### `socratic-tutor` skill is not found inside the container
 
-Docker only mounts `~/.claude` into `/home/node/.claude`. If `~/.claude/skills/socratic-tutor` is a symlink pointing outside `~/.claude` (for example, to `~/.agents/skills/socratic-tutor`), the symlink target does not exist inside the container. Replace it with a real directory copy under `~/.claude/skills/socratic-tutor` (or mount the target directory into the container as well) and restart.
+Docker only mounts `~/.claude/skills` (read-only) into `/home/node/.claude/skills`. If `~/.claude/skills/socratic-tutor` is a symlink pointing outside `~/.claude/skills` (for example, to `~/.agents/skills/socratic-tutor`), the symlink target does not exist inside the container. Replace it with a real directory copy under `~/.claude/skills/socratic-tutor` (or mount the target directory into the container as well, read-only) and restart.
 
 ### Turns time out
 
