@@ -196,6 +196,8 @@ export const Health = z.object({
   harness: z.string().optional(),
   version: z.string().optional(),
   message: z.string().optional(),
+  /** Why the harness is not ready: its CLI binary is missing, logged out, or failed. */
+  reason: z.enum(["not-found", "logged-out", "failed"]).optional(),
 });
 export type Health = z.infer<typeof Health>;
 

@@ -97,10 +97,12 @@ export class AgyCliAdapter implements HarnessAdapter {
     ]);
     if (versionRun.status === "rejected") {
       const e = versionRun.reason as NodeJS.ErrnoException;
+      const notFound = this.notFound(e);
       return {
         ok: false,
         harness: "agy",
-        message: this.notFound(e) ?? `agy --version failed: ${e.message}`,
+        reason: notFound ? "not-found" : "failed",
+        message: notFound ?? `agy --version failed: ${e.message}`,
       };
     }
     const version = versionRun.value.stdout.trim().split(/\s+/)[0];
@@ -109,6 +111,7 @@ export class AgyCliAdapter implements HarnessAdapter {
         ok: false,
         harness: "agy",
         version,
+        reason: "logged-out",
         message: "The agy CLI is not logged in. Run `agy login` on the host and restart.",
       };
     }

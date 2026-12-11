@@ -173,6 +173,37 @@ describe("Library", () => {
     expect(banner.textContent).toContain(".env");
   });
 
+  it("reports a missing CLI binary without login guidance", async () => {
+    setup({
+      health: vi.fn().mockResolvedValue({
+        ok: false,
+        harness: "claude",
+        reason: "not-found",
+        message: "claude CLI not found: claude",
+      }),
+    });
+    const banner = await screen.findByRole("alert");
+    expect(banner.textContent).toContain("claude CLI not found: claude");
+    expect(banner.textContent).toMatch(/install/i);
+    expect(banner.textContent).not.toContain("claude /login");
+    expect(banner.textContent).not.toContain("CLAUDE_CODE_OAUTH_TOKEN");
+  });
+
+  it("gives agy login guidance only for a logged-out agy", async () => {
+    setup({
+      health: vi.fn().mockResolvedValue({
+        ok: false,
+        harness: "agy",
+        reason: "logged-out",
+        message: "The agy CLI is not logged in. Run `agy login` on the host and restart.",
+      }),
+    });
+    const banner = await screen.findByRole("alert");
+    expect(banner.textContent).toContain("The agy CLI is not ready");
+    expect(banner.textContent).toContain("agy login");
+    expect(banner.textContent).not.toContain("claude /login");
+  });
+
   it("displays the active harness name in the status badge", async () => {
     setup({
       health: vi.fn().mockResolvedValue({ ok: true, harness: "agy", version: "1.5.28" }),

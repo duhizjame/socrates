@@ -173,6 +173,7 @@ describe("AgyCliAdapter", () => {
 
     const loggedOut = await adapter({ FAKE_AGY_LOGGED_IN: "false" }).health();
     expect(loggedOut.ok).toBe(false);
+    expect(loggedOut.reason).toBe("logged-out");
     expect(loggedOut.harness).toBe("agy");
     expect(loggedOut.version).toBe("1.5.28");
     expect(loggedOut.message).toMatch(/agy login/);
@@ -185,6 +186,7 @@ describe("AgyCliAdapter", () => {
     expect(missing).toEqual({
       ok: false,
       harness: "agy",
+      reason: "not-found",
       message: "agy CLI not found: /no/such/agy",
     });
   });

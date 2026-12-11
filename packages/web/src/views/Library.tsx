@@ -1,4 +1,4 @@
-import type { DueItem, SessionSummary, Target } from "@socrates/protocol";
+import type { DueItem, Health, SessionSummary, Target } from "@socrates/protocol";
 import { useEffect, useState } from "preact/hooks";
 import { linkClick, navigate, sessionHref } from "../lib/router.js";
 import { useServices } from "../lib/services.js";
@@ -177,6 +177,39 @@ function RunReview({ due }: { due: DueItem[] | null }) {
   );
 }
 
+/** Why the harness is not ready, and what to do about it. */
+function HealthBanner({ health }: { health: Health }) {
+  const name = health.harness ?? "claude";
+  const { reason, message } = health;
+  // A missing binary needs installing, not a login; the server's own login message for
+  // claude already explains the token fallback.
+  const loginHint =
+    name === "claude" &&
+    (reason === "logged-out" || reason === undefined) &&
+    !message?.includes("CLAUDE_CODE_OAUTH_TOKEN");
+  return (
+    <div class="banner" role="alert">
+      The {name} CLI is not ready
+      {message ? `: ${message.replace(/\.?$/, ".")}` : "."}
+      {reason === "not-found" && (
+        <>
+          {" "}
+          Install the {name} CLI (or put it on the <code>PATH</code> Socrates runs with), then
+          restart Socrates.
+        </>
+      )}
+      {loginHint && (
+        <>
+          {" "}
+          Run <code>claude /login</code> on the host, or (in Docker on macOS) run{" "}
+          <code>claude setup-token</code> and set <code>CLAUDE_CODE_OAUTH_TOKEN</code> (or{" "}
+          <code>ANTHROPIC_API_KEY</code>) in <code>.env</code>, then restart Socrates.
+        </>
+      )}
+    </div>
+  );
+}
+
 /** Library (canvas Library board): new course, course cards, due reviews, health banner. */
 export function Library() {
   const { api } = useServices();
@@ -204,24 +237,7 @@ export function Library() {
         <StatusBadge health={health} />
         <span class="meta">{location.host} · sessions saved locally</span>
       </AppHeader>
-      {health && !health.ok && (
-        <div class="banner" role="alert">
-          {health.harness === "agy" || health.message?.includes("agy")
-            ? "The agy CLI is not ready"
-            : "The claude CLI is not ready"}
-          {health.message ? `: ${health.message.replace(/\.?$/, ".")}` : "."}
-          {!health.message?.includes("CLAUDE_CODE_OAUTH_TOKEN") &&
-            health.harness !== "agy" &&
-            !health.message?.includes("agy") && (
-              <>
-                {" "}
-                Run <code>claude /login</code> on the host, or (in Docker on macOS) run{" "}
-                <code>claude setup-token</code> and set <code>CLAUDE_CODE_OAUTH_TOKEN</code> (or{" "}
-                <code>ANTHROPIC_API_KEY</code>) in <code>.env</code>, then restart Socrates.
-              </>
-            )}
-        </div>
-      )}
+      {health && !health.ok && <HealthBanner health={health} />}
 
       <div class="library-body">
         <NewCourse />

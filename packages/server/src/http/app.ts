@@ -6,6 +6,7 @@ import fastifyWebsocket from "@fastify/websocket";
 import {
   ClientMessage,
   CreateSessionRequest,
+  type Health,
   type ServerMessage,
   type SessionDetail,
 } from "@socrates/protocol";
@@ -33,9 +34,13 @@ export interface AppOptions {
   homeDir?: string;
   /** How often ws clients are pinged; one that misses a pong by the next ping is dropped. */
   heartbeatMs?: number;
+  /** How long a harness health check is reused (default 30 s; `?refresh=1` skips it). */
+  healthTtlMs?: number;
 }
 
 const HEARTBEAT_MS = 30_000;
+/** Each check spawns the CLI (twice): reuse one for every page and tab for a while. */
+const HEALTH_TTL_MS = 30_000;
 /** How long shutdown waits for ws clients to finish the close handshake before cutting them. */
 const WS_CLOSE_GRACE_MS = 1_000;
 
@@ -155,7 +160,25 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   });
   app.addHook("onClose", () => turns.close());
 
-  app.get("/api/health", () => harness.health());
+  // One check at a time, shared by concurrent requests (a refresh too, while one runs); a
+  // failed one is not kept.
+  let health: { at: number; check: Promise<Health>; settled: boolean } | undefined;
+  app.get<{ Querystring: { refresh?: string } }>("/api/health", (req) => {
+    const at = now().getTime();
+    const ttl = opts.healthTtlMs ?? HEALTH_TTL_MS;
+    if (health && (!health.settled || (req.query.refresh !== "1" && at - health.at < ttl))) {
+      return health.check;
+    }
+    const entry = { at, check: harness.health(), settled: false };
+    health = entry;
+    entry.check.then(
+      () => (entry.settled = true),
+      () => {
+        if (health === entry) health = undefined;
+      },
+    );
+    return entry.check;
+  });
 
   app.get("/api/sessions", () => store.listSessions());
 

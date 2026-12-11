@@ -106,6 +106,37 @@ describe("REST routes", () => {
     expect(res.json()).toEqual({ ok: true, harness: "fake", version: "fake" });
   });
 
+  it("caches harness health for 30s, coalescing concurrent checks, unless ?refresh=1", async () => {
+    let calls = 0;
+    harness.health = async () => {
+      calls++;
+      await new Promise((r) => setTimeout(r, 10));
+      return { ok: true, harness: "fake", version: `v${calls}` };
+    };
+    const get = async (url = "/api/health") => (await app.inject(url)).json<{ version: string }>();
+    const first = await Promise.all(Array.from({ length: 5 }, () => get()));
+    expect(first.map((h) => h.version)).toEqual(Array(5).fill("v1"));
+    for (let i = 0; i < 10; i++) expect((await get()).version).toBe("v1");
+    expect(calls).toBe(1);
+
+    expect((await get("/api/health?refresh=1")).version).toBe("v2");
+    clock = new Date(NOW.getTime() + 29_000);
+    expect((await get()).version).toBe("v2");
+    clock = new Date(NOW.getTime() + 31_000);
+    expect((await get()).version).toBe("v3");
+    expect(calls).toBe(3);
+  });
+
+  it("does not cache a failed health check", async () => {
+    let calls = 0;
+    harness.health = async () => {
+      if (++calls === 1) throw new Error("boom");
+      return { ok: true, harness: "fake" };
+    };
+    expect((await app.inject("/api/health")).statusCode).toBe(500);
+    expect((await app.inject("/api/health")).json()).toEqual({ ok: true, harness: "fake" });
+  });
+
   it("creates, lists and loads a session", async () => {
     const meta = await createSession();
     expect(meta).toMatchObject({ topic: "SQL", target: 4, kind: "course", status: "active" });

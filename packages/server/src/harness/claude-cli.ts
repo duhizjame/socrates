@@ -74,10 +74,12 @@ export class ClaudeCliAdapter implements HarnessAdapter {
     ]);
     if (versionRun.status === "rejected") {
       const e = versionRun.reason as NodeJS.ErrnoException;
+      const notFound = this.notFound(e);
       return {
         ok: false,
         harness: "claude",
-        message: this.notFound(e) ?? `claude --version failed: ${e.message}`,
+        reason: notFound ? "not-found" : "failed",
+        message: notFound ?? `claude --version failed: ${e.message}`,
       };
     }
     const version = versionRun.value.stdout.trim().split(/\s+/)[0];
@@ -99,6 +101,7 @@ export class ClaudeCliAdapter implements HarnessAdapter {
           ok: false,
           harness: "claude",
           version,
+          reason: "logged-out",
           message:
             "The claude CLI is not logged in. Run `claude /login` on the host and restart, " +
             "or set CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`) or ANTHROPIC_API_KEY in `.env`.",
