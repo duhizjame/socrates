@@ -103,7 +103,7 @@ Socrates keeps all teaching logic inside the `socratic-tutor` skill. On each lea
 
 - **Localhost only:** `compose.yaml` binds the container port strictly to `127.0.0.1:4747` (and local dev defaults `HOST=127.0.0.1`).
 - **Non-root container:** the runtime image runs as the unprivileged `node` user with writable `/data` and `/home/node/.claude` directories.
-- **Sandboxed lessons:** tutor HTML is rendered inside an `<iframe sandbox="allow-scripts">` (never `allow-same-origin`) with a strict CSP (`default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:`), stripping `<meta http-equiv>` and `<base>` tags, blocking link navigation, and preventing all network access.
+- **Sandboxed lessons:** tutor HTML is rendered inside an `<iframe sandbox="allow-scripts">` (never `allow-same-origin`) with a strict CSP (`default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'`). The frame document is assembled with `DOMParser`: every lesson `<meta>`, `<base>`, and `<noscript>` element is removed, lesson styles are merged into the frame `<head>`, and the lesson body is placed in a single wrapper, so link navigation, form submission, and all network access are blocked.
 
 ---
 
