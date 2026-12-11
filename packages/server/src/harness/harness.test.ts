@@ -249,6 +249,19 @@ describe("FakeHarness", () => {
     expect(h.calls.map((c) => c.isFirst)).toEqual([true, false, false]);
   });
 
+  it("keeps a fixture cursor per session", async () => {
+    const h = new FakeHarness([fixture("diagnostic-first-turn"), fixture("answer-plain")]);
+    const s1 = "11111111-1111-4111-8111-111111111111";
+    const s2 = "22222222-2222-4222-8222-222222222222";
+    const s1first = await collect(h, turn({ sessionId: s1 }));
+    const s1second = await collect(h, turn({ sessionId: s1, isFirst: false }));
+    const s2first = await collect(h, turn({ sessionId: s2 }));
+    const s1third = await collect(h, turn({ sessionId: s1, isFirst: false }));
+    expect(types(s2first)).toEqual(types(s1first));
+    expect(types(s2first)).not.toEqual(types(s1second));
+    expect(types(s1third)).toEqual(types(s1second));
+  });
+
   it("stops with a cancelled error when aborted", async () => {
     const controller = new AbortController();
     const h = new FakeHarness([fixture("diagnostic-first-turn")]);

@@ -36,7 +36,9 @@ docker compose up --build
 docker compose up --build -d
 ```
 
-Open **http://127.0.0.1:4747** in your browser.
+Open **http://127.0.0.1:4747** in your browser. The image has a `HEALTHCHECK` on `/api/health` (`docker compose ps` shows `healthy`).
+
+The default image ships no test fixtures. For a demo image on the recorded fake harness (no API calls), build the `fake` target: `docker build --target fake -t socrates:fake .`
 
 ---
 
@@ -57,7 +59,7 @@ pnpm build
 pnpm dev
 ```
 
-`pnpm dev` starts both the Fastify API server (`http://127.0.0.1:4747`) and the Vite dev server (`http://127.0.0.1:5173`, which proxies `/api` to the server). Open **http://127.0.0.1:5173** during development.
+`pnpm dev` first builds `@socrates/protocol` and `@socrates/ui-mcp` (the CLI runs the UI MCP server from `packages/ui-mcp/dist/main.js`, so a fresh clone works without a prior `pnpm build`), then starts both the Fastify API server (`http://127.0.0.1:4747`) and the Vite dev server (`http://127.0.0.1:5173`, which proxies `/api` to the server), with `protocol` and `ui-mcp` rebuilt on change. Open **http://127.0.0.1:5173** during development.
 
 To work on the UI without making real Claude API calls, run with the fixture-backed fake harness:
 
@@ -73,16 +75,16 @@ HARNESS=agy pnpm dev
 
 ### Useful scripts
 
-| Command | What it does |
-| --- | --- |
-| `pnpm build` | Build all workspace packages (`protocol`, `ui-mcp`, `server`, `web`) |
-| `pnpm dev` | Run the server and Vite dev server in parallel |
-| `pnpm test` | Run unit and integration tests with Vitest |
-| `SMOKE=1 pnpm test` | Run tests including live `claude` CLI smoke tests |
-| `pnpm e2e` | Run Playwright end-to-end tests against the fake harness |
-| `pnpm typecheck` | Run TypeScript type checks across all packages |
-| `pnpm lint` | Run ESLint across the repository |
-| `pnpm capture` | Build and capture golden `claude` stream-json fixtures (`scripts/capture.ts`) |
+| Command             | What it does                                                                                            |
+| ------------------- | ------------------------------------------------------------------------------------------------------- |
+| `pnpm build`        | Build all workspace packages (`protocol`, `ui-mcp`, `server`, `web`)                                    |
+| `pnpm dev`          | Build `protocol` + `ui-mcp`, then run the server, Vite and the `protocol`/`ui-mcp` watchers in parallel |
+| `pnpm test`         | Run unit and integration tests with Vitest                                                              |
+| `SMOKE=1 pnpm test` | Run tests including live `claude` CLI smoke tests                                                       |
+| `pnpm e2e`          | Run Playwright end-to-end tests against the fake harness                                                |
+| `pnpm typecheck`    | Run TypeScript type checks across all packages                                                          |
+| `pnpm lint`         | Run ESLint across the repository                                                                        |
+| `pnpm capture`      | Build and capture golden `claude` stream-json fixtures (`scripts/capture.ts`)                           |
 
 ---
 
@@ -133,16 +135,16 @@ Claude Code's own CLI transcripts live in `~/.claude` for local dev, and in the 
 
 ## Configuration
 
-| Variable | Default | Description |
-| --- | --- | --- |
-| `HOST` | `127.0.0.1` (`0.0.0.0` in Docker) | Interface the Fastify server binds to. |
-| `PORT` | `4747` | Port the Fastify server listens on. |
-| `DATA_DIR` | `./data` (`/data` in Docker) | Directory for sessions, review state, work dirs, and `ui-mcp.json`. |
-| `TURN_TIMEOUT_MS` | `300000` (5 min) | Per-turn timeout in milliseconds before `claude -p` is terminated. |
-| `HARNESS` | `claude` | Harness implementation: `claude` (Claude Code CLI), `agy` (Antigravity CLI), or `fake` (fixture replay for UI dev). |
-| `AGY_MODEL` | — | Optional model override passed to `agy --model` when `HARNESS=agy`. |
-| `CLAUDE_CODE_OAUTH_TOKEN` | — | OAuth token from `claude setup-token` (Docker authentication; the container does not use host credentials). |
-| `ANTHROPIC_API_KEY` | — | Anthropic API key alternative to `CLAUDE_CODE_OAUTH_TOKEN`. |
+| Variable                  | Default                           | Description                                                                                                         |
+| ------------------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `HOST`                    | `127.0.0.1` (`0.0.0.0` in Docker) | Interface the Fastify server binds to.                                                                              |
+| `PORT`                    | `4747`                            | Port the Fastify server listens on.                                                                                 |
+| `DATA_DIR`                | `./data` (`/data` in Docker)      | Directory for sessions, review state, work dirs, and `ui-mcp.json`.                                                 |
+| `TURN_TIMEOUT_MS`         | `300000` (5 min)                  | Per-turn timeout in milliseconds before `claude -p` is terminated.                                                  |
+| `HARNESS`                 | `claude`                          | Harness implementation: `claude` (Claude Code CLI), `agy` (Antigravity CLI), or `fake` (fixture replay for UI dev). |
+| `AGY_MODEL`               | —                                 | Optional model override passed to `agy --model` when `HARNESS=agy`.                                                 |
+| `CLAUDE_CODE_OAUTH_TOKEN` | —                                 | OAuth token from `claude setup-token` (Docker authentication; the container does not use host credentials).         |
+| `ANTHROPIC_API_KEY`       | —                                 | Anthropic API key alternative to `CLAUDE_CODE_OAUTH_TOKEN`.                                                         |
 
 ---
 
