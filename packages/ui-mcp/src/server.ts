@@ -1,6 +1,11 @@
+import { mkdir, realpath, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   LESSON_HTML_MAX_BYTES,
+  TUTOR_DIR_NAME,
+  TUTOR_FILE_TOOL,
+  TutorFile,
   UI_MCP_SERVER_NAME,
   UI_TOOLS,
   type UiToolName,
@@ -35,6 +40,71 @@ const TOOL_TEXT: Record<UiToolName, { description: string; result: string }> = {
 export interface UiServerOptions {
   /** Called synchronously after Zod validation for each UI tool invocation. */
   onToolCall?: (name: UiToolName, input: unknown) => void;
+  /** Enables `create_tutor_file`, which creates new files (never overwrites) under this dir. */
+  tutorDir?: string;
+}
+
+const TUTOR_FILE_DESCRIPTION =
+  `Save a NEW file (study notes, cheat sheets, exercises, HTML) under ./${TUTOR_DIR_NAME}/. ` +
+  `\`path\` is relative to ${TUTOR_DIR_NAME}/; missing folders are created. This tool can ` +
+  "never overwrite or modify an existing file: pick a new name instead. It is the only way " +
+  "to write files.";
+
+class TutorFileError extends Error {}
+
+const isInside = (root: string, path: string) => {
+  const rel = relative(root, path);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+};
+
+/** `path` itself if it exists, else its closest existing ancestor. */
+async function closestExisting(path: string): Promise<string> {
+  for (let p = path; ; p = dirname(p)) {
+    try {
+      await stat(p);
+      return p;
+    } catch {
+      if (dirname(p) === p) return p;
+    }
+  }
+}
+
+/**
+ * Creates `relPath` under `tutorDir` with `content`, refusing absolute paths, `..` escapes,
+ * symlinked folders that resolve outside `tutorDir`, and any existing file (`O_CREAT | O_EXCL`,
+ * which also refuses to follow a symlink in the final component). Returns the created path
+ * relative to `tutorDir`.
+ */
+export async function createTutorFile(
+  tutorDir: string,
+  relPath: string,
+  content: string,
+): Promise<string> {
+  const escape = new TutorFileError(`path must stay inside ${TUTOR_DIR_NAME}/: ${relPath}`);
+  const root = resolve(tutorDir);
+  const target = resolve(root, relPath);
+  if (isAbsolute(relPath) || !isInside(root, target)) throw escape;
+
+  await mkdir(root, { recursive: true });
+  const realRoot = await realpath(root);
+  const parent = dirname(target);
+  const inRoot = async (dir: string) => {
+    const real = await realpath(dir);
+    return real === realRoot || isInside(realRoot, real);
+  };
+  if (!(await inRoot(await closestExisting(parent)))) throw escape;
+  await mkdir(parent, { recursive: true });
+  if (!(await inRoot(parent))) throw escape;
+
+  try {
+    await writeFile(join(await realpath(parent), basename(target)), content, { flag: "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      throw new TutorFileError(`file already exists, choose a new name: ${relPath}`);
+    }
+    throw error;
+  }
+  return relative(root, target).split(sep).join("/");
 }
 
 /**
@@ -51,6 +121,24 @@ export function createUiServer(opts: UiServerOptions = {}): McpServer {
       opts.onToolCall?.(name, input);
       return { content: [{ type: "text" as const, text: result }] };
     });
+  }
+  const { tutorDir } = opts;
+  if (tutorDir) {
+    server.registerTool(
+      TUTOR_FILE_TOOL,
+      { description: TUTOR_FILE_DESCRIPTION, inputSchema: TutorFile },
+      async ({ path, content }: TutorFile) => {
+        try {
+          const created = await createTutorFile(tutorDir, path, content);
+          return {
+            content: [{ type: "text" as const, text: `created ${TUTOR_DIR_NAME}/${created}` }],
+          };
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return { isError: true, content: [{ type: "text" as const, text: message }] };
+        }
+      },
+    );
   }
   return server;
 }

@@ -1,9 +1,12 @@
 import { execFile, spawn } from "node:child_process";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import type { Health, TutorEvent } from "@socrates/protocol";
+import { uiMcpConfig } from "@socrates/ui-mcp/config";
 import { parseLine } from "../stream/parse.js";
-import { CANCELLED, type HarnessAdapter, type TurnOptions } from "./adapter.js";
+import { CANCELLED, type HarnessAdapter, type TurnOptions, tutorDirFor } from "./adapter.js";
 import { claudeTurnArgs } from "./claude-args.js";
 
 const run = promisify(execFile);
@@ -13,7 +16,11 @@ const KILL_GRACE_MS = 5_000;
 export interface ClaudeCliOptions {
   /** Executable to run; default `claude` from PATH. */
   bin?: string;
-  mcpConfigPath: string;
+  /**
+   * Folder for the per-session `--mcp-config` files (`<sessionId>.json`), each pointing
+   * ui-mcp at that session's tutor dir.
+   */
+  mcpConfigDir: string;
   systemPromptPath: string;
   timeoutMs: number;
   env?: NodeJS.ProcessEnv;
@@ -33,13 +40,14 @@ export class ClaudeCliAdapter implements HarnessAdapter {
   }
 
   async *runTurn(turn: TurnOptions): AsyncGenerator<TutorEvent> {
+    const mcpConfigPath = await this.writeMcpConfig(turn);
     const child = spawn(
       this.bin,
       claudeTurnArgs({
         input: turn.input,
         sessionId: turn.sessionId,
         isFirst: turn.isFirst,
-        mcpConfigPath: this.opts.mcpConfigPath,
+        mcpConfigPath,
         systemPromptPath: this.opts.systemPromptPath,
         contextDir: turn.contextDir,
       }),
@@ -146,5 +154,13 @@ export class ClaudeCliAdapter implements HarnessAdapter {
 
   private notFound(error: NodeJS.ErrnoException): string | undefined {
     return error.code === "ENOENT" ? `claude CLI not found: ${this.bin}` : undefined;
+  }
+
+  /** Writes this session's ui-mcp config (absolute paths: the CLI runs in the work dir). */
+  private async writeMcpConfig(turn: TurnOptions): Promise<string> {
+    const path = join(this.opts.mcpConfigDir, `${turn.sessionId}.json`);
+    await mkdir(this.opts.mcpConfigDir, { recursive: true });
+    await writeFile(path, JSON.stringify(uiMcpConfig({ tutorDir: tutorDirFor(turn) }), null, 2));
+    return path;
   }
 }

@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import type { Health, TutorEvent } from "@socrates/protocol";
 import { uiMcpConfig } from "@socrates/ui-mcp/config";
 import { AgyStreamParser } from "../stream/parse-agy.js";
-import { CANCELLED, type HarnessAdapter, type TurnOptions } from "./adapter.js";
+import { CANCELLED, type HarnessAdapter, type TurnOptions, tutorDirFor } from "./adapter.js";
 import { AGY_UI_MCP_SERVER, AGY_UI_PLUGIN_NAME, agyTurnArgs } from "./agy-args.js";
 
 const run = promisify(execFile);
@@ -17,9 +17,10 @@ const CONVERSATION_FILE = ".socrates-agy-conversation";
 const UI_EVENT_LOG_FILE = ".socrates-ui-events.jsonl";
 
 const AGY_PROTOCOL_PREAMBLE = `<!-- Socrates Antigravity adapter note -->
-In Antigravity, the Socrates UI tools (\`update_skill_map\`, \`show_lesson\`, \`ask_question\`)
-are exposed on the \`${AGY_UI_MCP_SERVER}\` MCP server and called via \`call_mcp_tool\` with
-\`ServerName: "${AGY_UI_MCP_SERVER}"\` and \`ToolName\` set to one of those three names.
+In Antigravity, the Socrates UI tools (\`update_skill_map\`, \`show_lesson\`, \`ask_question\`,
+\`create_tutor_file\`) are exposed on the \`${AGY_UI_MCP_SERVER}\` MCP server and called via
+\`call_mcp_tool\` with \`ServerName: "${AGY_UI_MCP_SERVER}"\` and \`ToolName\` set to one of
+those names.
 
 `;
 
@@ -47,7 +48,7 @@ export class AgyCliAdapter implements HarnessAdapter {
 
   async *runTurn(turn: TurnOptions): AsyncGenerator<TutorEvent> {
     const eventLogPath = join(turn.cwd, UI_EVENT_LOG_FILE);
-    await this.stagePlugin(turn.cwd, eventLogPath);
+    await this.stagePlugin(turn, eventLogPath);
     await writeFile(eventLogPath, "");
     const conversationId = turn.isFirst ? undefined : await readConversationId(turn.cwd);
 
@@ -90,7 +91,10 @@ export class AgyCliAdapter implements HarnessAdapter {
     const timer = setTimeout(() => stop("timeout"), this.opts.timeoutMs);
 
     const eventLog = new UiEventLogReader(eventLogPath);
-    const parser = new AgyStreamParser(this.log, (name, fallback) => eventLog.take(name) ?? fallback);
+    const parser = new AgyStreamParser(
+      this.log,
+      (name, fallback) => eventLog.take(name) ?? fallback,
+    );
     let savedConversationId = conversationId;
     let terminal: "turn-end" | "error" | undefined;
     try {
@@ -156,18 +160,21 @@ export class AgyCliAdapter implements HarnessAdapter {
 
   /**
    * Stages the local Antigravity workspace plugin (`<cwd>/.agents/plugins/socrates-ui/`)
-   * exposing `ui-mcp` and the Socrates UI protocol rules.
+   * exposing `ui-mcp` (with this turn's tutor dir) and the Socrates UI protocol rules.
    */
-  private async stagePlugin(cwd: string, eventLogPath: string): Promise<void> {
-    const pluginDir = join(cwd, ".agents", "plugins", AGY_UI_PLUGIN_NAME);
+  private async stagePlugin(turn: TurnOptions, eventLogPath: string): Promise<void> {
+    const pluginDir = join(turn.cwd, ".agents", "plugins", AGY_UI_PLUGIN_NAME);
     const rulesDir = join(pluginDir, "rules");
     await mkdir(rulesDir, { recursive: true });
     const protocol = await readFile(this.opts.systemPromptPath, "utf8");
     await Promise.all([
-      writeFile(join(pluginDir, "plugin.json"), JSON.stringify({ name: AGY_UI_PLUGIN_NAME }, null, 2)),
+      writeFile(
+        join(pluginDir, "plugin.json"),
+        JSON.stringify({ name: AGY_UI_PLUGIN_NAME }, null, 2),
+      ),
       writeFile(
         join(pluginDir, "mcp_config.json"),
-        JSON.stringify(uiMcpConfig({ eventLogPath }), null, 2),
+        JSON.stringify(uiMcpConfig({ eventLogPath, tutorDir: tutorDirFor(turn) }), null, 2),
       ),
       writeFile(join(rulesDir, "AGENTS.md"), AGY_PROTOCOL_PREAMBLE + protocol),
     ]);

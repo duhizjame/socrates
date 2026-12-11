@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -62,11 +62,10 @@ describe("createServer", () => {
     }
   });
 
-  it("writes the ui-mcp config for the claude harness into the data dir", async () => {
+  it("writes no shared ui-mcp config: the claude harness writes one per session", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "socrates-main-"));
     const app = await createServer(loadConfig({ DATA_DIR: dataDir }), { logger: false });
     await app.close();
-    const config = JSON.parse(readFileSync(join(dataDir, "ui-mcp.json"), "utf8"));
-    expect(config.mcpServers.ui.args[0]).toMatch(/ui-mcp\/dist\/main\.js$/);
+    expect(existsSync(join(dataDir, "ui-mcp.json"))).toBe(false);
   });
 });

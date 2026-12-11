@@ -95,7 +95,7 @@ function NewCourse() {
           id="context-dir"
           value={contextDir}
           autoComplete="off"
-          placeholder="e.g. ~/projects/my-app — exposed to the tutor as read-only reference"
+          placeholder="e.g. ~/projects/my-app — the tutor reads it but can never modify it; new notes go in its tutor-data/ folder"
           onInput={(e) => setContextDir(e.currentTarget.value)}
         />
       </div>

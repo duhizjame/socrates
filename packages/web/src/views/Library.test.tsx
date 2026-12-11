@@ -97,6 +97,10 @@ describe("Library", () => {
     });
     expect(await screen.findByText("/Users/me/projects/rust-app")).toBeTruthy();
 
+    const contextInput = screen.getByLabelText("Context folder (optional)") as HTMLInputElement;
+    expect(contextInput.placeholder).toMatch(/never modif/);
+    expect(contextInput.placeholder).toContain("tutor-data/");
+
     fireEvent.input(screen.getByLabelText("Topic"), { target: { value: "Architecture" } });
     fireEvent.input(screen.getByLabelText("Context folder (optional)"), {
       target: { value: "  ~/projects/my-app  " },

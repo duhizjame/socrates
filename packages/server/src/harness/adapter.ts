@@ -1,4 +1,5 @@
-import type { Health, TutorEvent } from "@socrates/protocol";
+import { join } from "node:path";
+import { TUTOR_DIR_NAME, type Health, type TutorEvent } from "@socrates/protocol";
 
 export interface TurnOptions {
   sessionId: string;
@@ -20,3 +21,7 @@ export interface HarnessAdapter {
 }
 
 export const CANCELLED: TutorEvent = { type: "error", message: "cancelled" };
+
+/** Where `create_tutor_file` writes for this turn: `<contextDir ?? cwd>/tutor-data`. */
+export const tutorDirFor = (turn: Pick<TurnOptions, "cwd" | "contextDir">): string =>
+  join(turn.contextDir ?? turn.cwd, TUTOR_DIR_NAME);

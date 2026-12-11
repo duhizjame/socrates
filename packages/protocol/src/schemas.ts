@@ -185,3 +185,23 @@ export const UI_TOOLS = {
 } as const;
 export type UiToolName = keyof typeof UI_TOOLS;
 export type UiToolInput<K extends UiToolName> = z.infer<(typeof UI_TOOLS)[K]>;
+
+// ---- tutor files (ui-mcp's create-only artifact tool; the tutor has no Write/Edit/Bash) ----
+
+/** Create-only ui-mcp tool: saves a new file under `<contextDir ?? workDir>/tutor-data/`. */
+export const TUTOR_FILE_TOOL = "create_tutor_file";
+/** Folder, inside the context dir (or the work dir), that holds tutor-created files. */
+export const TUTOR_DIR_NAME = "tutor-data";
+/** Max UTF-8 size of one tutor-created file. */
+export const TUTOR_FILE_MAX_BYTES = 1024 * 1024;
+
+export const TutorFile = z.object({
+  path: nonEmpty.describe(`Path relative to ./${TUTOR_DIR_NAME}/, e.g. "notes/summary.md"`),
+  content: z
+    .string()
+    .refine((content) => fitsUtf8Bytes(content, TUTOR_FILE_MAX_BYTES), {
+      message: `content must be at most ${TUTOR_FILE_MAX_BYTES} bytes`,
+    })
+    .describe("Full text content of the new file"),
+});
+export type TutorFile = z.infer<typeof TutorFile>;

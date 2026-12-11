@@ -1,7 +1,13 @@
 import { UI_TOOL_PREFIX } from "@socrates/protocol";
 
-/** Built-in tools the tutor gets (spec §2), plus Skill to load socratic-tutor. */
-const BUILTIN_TOOLS = ["Bash", "Read", "Write", "Edit", "WebSearch", "WebFetch", "Skill"];
+/**
+ * Built-in tools the tutor gets (spec §2), plus Skill to load socratic-tutor. Read-only on
+ * purpose: no Bash, Edit or Write. The tutor saves files only through ui-mcp's create-only
+ * `create_tutor_file`.
+ */
+const BUILTIN_TOOLS = ["Read", "Glob", "Grep", "WebSearch", "WebFetch", "Skill"];
+/** Belt and braces on top of `--tools`: never allowed, even if a setting re-enables them. */
+const DISALLOWED_TOOLS = ["Bash", "Edit", "Write", "NotebookEdit"];
 
 /** Constant argv tail shared by every turn. */
 const FIXED_ARGS = [
@@ -17,8 +23,10 @@ const FIXED_ARGS = [
   JSON.stringify({ disableAllHooks: true }),
   "--allowedTools",
   [...BUILTIN_TOOLS, `${UI_TOOL_PREFIX}*`].join(" "),
+  "--disallowedTools",
+  DISALLOWED_TOOLS.join(" "),
   "--permission-mode",
-  "acceptEdits",
+  "default",
 ];
 
 export interface ClaudeTurnArgs {

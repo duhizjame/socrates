@@ -4,6 +4,8 @@ import { UI_MCP_SERVER_NAME } from "@socrates/protocol";
 export interface UiMcpConfigOptions {
   /** Optional NDJSON file where validated tool calls are appended with untruncated args. */
   eventLogPath?: string;
+  /** Enables the create-only `create_tutor_file` tool, writing under this directory. */
+  tutorDir?: string;
 }
 
 /**
@@ -13,7 +15,11 @@ export interface UiMcpConfigOptions {
  */
 export function uiMcpConfig(opts: UiMcpConfigOptions = {}) {
   const entry = fileURLToPath(new URL("../dist/main.js", import.meta.url));
-  const args = opts.eventLogPath ? [entry, "--event-log", opts.eventLogPath] : [entry];
+  const args = [
+    entry,
+    ...(opts.eventLogPath ? ["--event-log", opts.eventLogPath] : []),
+    ...(opts.tutorDir ? ["--tutor-dir", opts.tutorDir] : []),
+  ];
   return {
     mcpServers: {
       [UI_MCP_SERVER_NAME]: { type: "stdio", command: process.execPath, args },

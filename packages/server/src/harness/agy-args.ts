@@ -12,10 +12,14 @@ export interface AgyTurnArgs {
   model?: string;
 }
 
+/**
+ * Read-only tutor: no shell, no writes, no edits. Files are saved only through ui-mcp's
+ * create-only `create_tutor_file`.
+ */
 const AGY_SETTINGS = JSON.stringify({
   permissions: {
-    allow: ["command(*)", "read_file(*)", `mcp(${AGY_UI_MCP_SERVER}/*)`],
-    deny: ["write_file(*)"],
+    allow: ["read_file(*)", `mcp(${AGY_UI_MCP_SERVER}/*)`],
+    deny: ["command(*)", "write_file(*)", "edit_file(*)"],
   },
 });
 

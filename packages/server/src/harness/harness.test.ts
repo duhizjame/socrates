@@ -10,10 +10,12 @@ const FAKE_CLAUDE = fileURLToPath(new URL("../../test/fake-claude.mjs", import.m
 const fixture = (name: string) =>
   fileURLToPath(new URL(`../../../../fixtures/${name}.jsonl`, import.meta.url));
 
+const MCP_CONFIG_DIR = mkdtempSync(join(tmpdir(), "socrates-mcp-"));
+
 function adapter(env: Record<string, string>, timeoutMs = 10_000) {
   return new ClaudeCliAdapter({
     bin: FAKE_CLAUDE,
-    mcpConfigPath: "/cfg/ui-mcp.json",
+    mcpConfigDir: MCP_CONFIG_DIR,
     systemPromptPath: "/cfg/ui-protocol.md",
     timeoutMs,
     env: { ...process.env, ...env },
@@ -57,8 +59,29 @@ describe("ClaudeCliAdapter", () => {
     const { args, cwd } = JSON.parse(readFileSync(argvFile, "utf8"));
     expect(args.slice(0, 4)).toEqual(["-p", "Teach me SQL", "--session-id", opts.sessionId]);
     expect(args).toContain("--strict-mcp-config");
-    expect(args[args.indexOf("--mcp-config") + 1]).toBe("/cfg/ui-mcp.json");
+    const mcpConfigPath = args[args.indexOf("--mcp-config") + 1];
+    expect(mcpConfigPath).toBe(join(MCP_CONFIG_DIR, `${opts.sessionId}.json`));
     expect(cwd).toMatch(/socrates-turn-/);
+  });
+
+  it("writes a per-session MCP config whose tutor dir is <workDir>/tutor-data", async () => {
+    const opts = turn();
+    await collect(adapter({ FAKE_CLAUDE_FIXTURE: fixture("answer-plain") }), opts);
+    const config = JSON.parse(
+      readFileSync(join(MCP_CONFIG_DIR, `${opts.sessionId}.json`), "utf8"),
+    ) as { mcpServers: { ui: { args: string[] } } };
+    const args = config.mcpServers.ui.args;
+    expect(args[args.indexOf("--tutor-dir") + 1]).toBe(join(opts.cwd, "tutor-data"));
+  });
+
+  it("puts the tutor dir under contextDir when one is set", async () => {
+    const opts = turn({ sessionId: "22222222-2222-4222-8222-222222222222", contextDir: "/ref" });
+    await collect(adapter({ FAKE_CLAUDE_FIXTURE: fixture("answer-plain") }), opts);
+    const config = JSON.parse(
+      readFileSync(join(MCP_CONFIG_DIR, `${opts.sessionId}.json`), "utf8"),
+    ) as { mcpServers: { ui: { args: string[] } } };
+    const args = config.mcpServers.ui.args;
+    expect(args[args.indexOf("--tutor-dir") + 1]).toBe(join("/ref", "tutor-data"));
   });
 
   it("resumes the session on later turns", async () => {
@@ -132,7 +155,7 @@ describe("ClaudeCliAdapter", () => {
   it("reports a missing executable", async () => {
     const h = new ClaudeCliAdapter({
       bin: "/nonexistent/claude",
-      mcpConfigPath: "x",
+      mcpConfigDir: MCP_CONFIG_DIR,
       systemPromptPath: "y",
       timeoutMs: 1000,
       log: () => {},

@@ -1,7 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { uiMcpConfig } from "@socrates/ui-mcp/config";
 import type { FastifyInstance } from "fastify";
 import { REPO_ROOT, type Config } from "./config.js";
 import {
@@ -33,12 +31,9 @@ async function createHarness(config: Config): Promise<HarnessAdapter> {
       model: config.agyModel,
     });
   }
-  // Generated at startup: the CLI runs in the session work dir, so paths are absolute.
-  const mcpConfigPath = join(config.dataDir, "ui-mcp.json");
-  await mkdir(config.dataDir, { recursive: true });
-  await writeFile(mcpConfigPath, JSON.stringify(uiMcpConfig(), null, 2));
+  // Per-session configs (absolute paths: the CLI runs in the session work dir).
   return new ClaudeCliAdapter({
-    mcpConfigPath,
+    mcpConfigDir: join(config.dataDir, "mcp"),
     systemPromptPath: join(REPO_ROOT, "prompt", "ui-protocol.md"),
     timeoutMs: config.turnTimeoutMs,
   });

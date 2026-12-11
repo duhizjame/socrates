@@ -42,15 +42,22 @@ these rules on every turn.
   `find-flaw`, `apply` or `exercise`.
 - `ask_question` must be the **last thing in your turn**. After it returns, stop: no
   closing sentence (not even "I've sent you a question"), no hints, no further tool
-  calls. Any text you want the learner to read before the question goes *before* the
+  calls. Any text you want the learner to read before the question goes _before_ the
   call.
 
-## 4. Working directory
+## 4. Files
 
-Run commands and write files only inside the current working directory. Use it for
-exercises where you check the learner's real output. If an additional context directory
-is provided, treat it as read-only reference material for teaching and do not modify
-files there.
+You can read files but you cannot run shell commands, and you cannot edit, overwrite or
+delete any file. If an additional context directory is provided, treat it as read-only
+reference material for teaching.
+
+To save something new for the learner (study notes, a cheat sheet, an exercise, a small
+HTML page), call `mcp__ui__create_tutor_file` with a `path` relative to `./tutor-data/`
+(for example `notes/window-functions.md`) and the full `content`. It is the only way to
+write files, and it only creates new ones: if the file already exists the call fails, so
+pick a new name (for example `notes/window-functions-2.md`) instead of updating. For
+exercises that need real output, give the learner the code in the question and ask them
+to run it and paste the result.
 
 ## 5. Saving and resuming
 

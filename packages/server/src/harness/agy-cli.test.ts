@@ -54,9 +54,15 @@ describe("AgyCliAdapter", () => {
     const pluginDir = join(first.cwd, ".agents", "plugins", "socrates-ui");
     expect(existsSync(join(pluginDir, "plugin.json"))).toBe(true);
     expect(existsSync(join(pluginDir, "mcp_config.json"))).toBe(true);
+    const mcpArgs = (
+      JSON.parse(readFileSync(join(pluginDir, "mcp_config.json"), "utf8")) as {
+        mcpServers: { ui: { args: string[] } };
+      }
+    ).mcpServers.ui.args;
+    expect(mcpArgs[mcpArgs.indexOf("--tutor-dir") + 1]).toBe(join(first.cwd, "tutor-data"));
     expect(readFileSync(join(pluginDir, "rules", "AGENTS.md"), "utf8")).toContain("socrates-ui_ui");
 
-    // First turn has no --resume, uses --dangerously-skip-permissions, allows Bash/Read/UI MCP, denies writes.
+    // First turn has no --resume, uses --dangerously-skip-permissions, allows Read/UI MCP, denies shell, writes and edits.
     const firstArgv = JSON.parse(readFileSync(argvFile, "utf8")) as { args: string[]; cwd: string };
     expect(firstArgv.args.slice(0, 2)).toEqual(["-p", "Teach me SQL"]);
     expect(firstArgv.args).toContain("--output-format");
@@ -66,8 +72,8 @@ describe("AgyCliAdapter", () => {
     const settings = JSON.parse(firstArgv.args[firstArgv.args.indexOf("--settings") + 1]!) as {
       permissions: { allow: string[]; deny: string[] };
     };
-    expect(settings.permissions.allow).toEqual(["command(*)", "read_file(*)", "mcp(socrates-ui_ui/*)"]);
-    expect(settings.permissions.deny).toEqual(["write_file(*)"]);
+    expect(settings.permissions.allow).toEqual(["read_file(*)", "mcp(socrates-ui_ui/*)"]);
+    expect(settings.permissions.deny).toEqual(["command(*)", "write_file(*)", "edit_file(*)"]);
 
     // Second turn resumes the saved agy conversation id and forwards contextDir + model.
     const second = turn({
@@ -80,6 +86,14 @@ describe("AgyCliAdapter", () => {
     expect(secondArgv.args[secondArgv.args.indexOf("--resume") + 1]).toBe("agy-abc-123");
     expect(secondArgv.args[secondArgv.args.indexOf("--add-dir") + 1]).toBe("/tmp/ref-repo");
     expect(secondArgv.args[secondArgv.args.indexOf("--model") + 1]).toBe("gemini-4-neon-medium");
+    const secondMcpArgs = (
+      JSON.parse(readFileSync(join(pluginDir, "mcp_config.json"), "utf8")) as {
+        mcpServers: { ui: { args: string[] } };
+      }
+    ).mcpServers.ui.args;
+    expect(secondMcpArgs[secondMcpArgs.indexOf("--tutor-dir") + 1]).toBe(
+      join("/tmp/ref-repo", "tutor-data"),
+    );
   });
 
   it("recovers full untruncated UI tool payloads from the ui-mcp event log", async () => {
@@ -101,10 +115,7 @@ describe("AgyCliAdapter", () => {
     const silent = await collect(adapter({ FAKE_AGY_MODE: "silent" }), turn());
     expect(silent).toEqual([{ type: "error", message: "agy exited without a result" }]);
 
-    const timedOut = await collect(
-      adapter({ FAKE_AGY_MODE: "hang" }, { timeoutMs: 250 }),
-      turn(),
-    );
+    const timedOut = await collect(adapter({ FAKE_AGY_MODE: "hang" }, { timeoutMs: 250 }), turn());
     expect(timedOut.at(-1)).toEqual({ type: "error", message: "turn timed out after 0.25s" });
 
     const controller = new AbortController();

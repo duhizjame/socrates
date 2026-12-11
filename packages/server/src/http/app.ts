@@ -1,6 +1,6 @@
-import { stat } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import fastifyStatic from "@fastify/static";
 import fastifyWebsocket from "@fastify/websocket";
 import {
@@ -29,6 +29,8 @@ export interface AppOptions {
    * configured `HOST`. Wildcard bind addresses (`0.0.0.0`, `::`) are ignored.
    */
   allowedHosts?: readonly string[];
+  /** Home directory for `~` expansion and the sensitive-path checks (default `os.homedir()`). */
+  homeDir?: string;
 }
 
 const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "[::1]"];
@@ -119,13 +121,9 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     if (!body.success) return reply.code(400).send({ error: body.error.message });
     let contextDir: string | undefined;
     if (body.data.contextDir) {
-      const resolved = await resolveContextDir(body.data.contextDir);
-      if (!resolved) {
-        return reply
-          .code(400)
-          .send({ error: `context folder not found or not a directory: ${body.data.contextDir}` });
-      }
-      contextDir = resolved;
+      const resolved = await resolveContextDir(body.data.contextDir, opts.homeDir ?? homedir());
+      if ("error" in resolved) return reply.code(400).send({ error: resolved.error });
+      contextDir = resolved.path;
     }
     return reply
       .code(201)
@@ -195,14 +193,53 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   return app;
 }
 
-/** Expands a leading `~` and verifies the path exists and is a directory; null otherwise. */
-async function resolveContextDir(raw: string): Promise<string | null> {
-  const expanded =
-    raw === "~" ? homedir() : raw.startsWith("~/") ? join(homedir(), raw.slice(2)) : raw;
-  const resolved = resolve(expanded);
+/** Credential and system folders a contextDir may not be, be inside, or contain. */
+const SENSITIVE_HOME_DIRS = [".ssh", ".claude", ".aws", ".gnupg", join(".config", "gcloud")];
+const SENSITIVE_SYSTEM_DIRS = ["/etc", "/var"];
+
+const realOrResolved = async (path: string) => {
   try {
-    return (await stat(resolved)).isDirectory() ? resolved : null;
+    return await realpath(path);
   } catch {
-    return null;
+    return resolve(path);
   }
+};
+
+/** True when `a` and `b` are the same path or one contains the other. */
+const overlaps = (a: string, b: string) => {
+  const within = (child: string, parent: string) => {
+    const rel = relative(parent, child);
+    return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+  };
+  return within(a, b) || within(b, a);
+};
+
+/**
+ * Expands a leading `~`, resolves symlinks (`realpath`) and checks the result is a directory
+ * that neither is, sits inside, nor contains a sensitive folder (so `/`, `~` and their
+ * ancestors are refused too).
+ */
+async function resolveContextDir(
+  raw: string,
+  home: string,
+): Promise<{ path: string } | { error: string }> {
+  const expanded = raw === "~" ? home : raw.startsWith("~/") ? join(home, raw.slice(2)) : raw;
+  let path: string;
+  try {
+    path = await realpath(resolve(expanded));
+    if (!(await stat(path)).isDirectory()) throw new Error("not a directory");
+  } catch {
+    return { error: `context folder not found or not a directory: ${raw}` };
+  }
+  const sensitive = await Promise.all(
+    [...SENSITIVE_HOME_DIRS.map((dir) => join(home, dir)), ...SENSITIVE_SYSTEM_DIRS].map(
+      realOrResolved,
+    ),
+  );
+  if (sensitive.some((dir) => overlaps(path, dir))) {
+    return {
+      error: `context folder is or contains a sensitive system or credential folder: ${raw}`,
+    };
+  }
+  return { path };
 }

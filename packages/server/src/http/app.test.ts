@@ -1,4 +1,11 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,6 +29,10 @@ const fixture = (name: string) =>
 
 const NOW = new Date("2026-12-10T12:00:00.000Z");
 let clock = NOW;
+
+/** A temp dir outside `/var` (macOS's `tmpdir()` lives in `/var/folders`, a blocked contextDir). */
+const scratchDir = (prefix: string) =>
+  mkdtempSync(join(existsSync("/tmp") ? "/tmp" : tmpdir(), prefix));
 
 let store: Store;
 let harness: FakeHarness;
@@ -115,7 +126,7 @@ describe("REST routes", () => {
   });
 
   it("accepts a valid contextDir and forwards it to the harness", async () => {
-    const contextDir = mkdtempSync(join(tmpdir(), "socrates-ctx-"));
+    const contextDir = realpathSync(scratchDir("socrates-ctx-"));
     const res = await app.inject({
       method: "POST",
       url: "/api/sessions",
@@ -143,6 +154,60 @@ describe("REST routes", () => {
     });
     expect(res.statusCode).toBe(400);
     expect(res.json<{ error: string }>().error).toContain("context folder");
+  });
+
+  describe("sensitive contextDir", () => {
+    let home: string;
+    let guarded: FastifyInstance;
+
+    beforeEach(async () => {
+      home = join(scratchDir("socrates-home-"), "home");
+      for (const dir of [".ssh/keys", ".claude", ".aws", ".gnupg", ".config/gcloud", "code/app"]) {
+        mkdirSync(join(home, dir), { recursive: true });
+      }
+      guarded = await buildApp({ store, harness, homeDir: home, logger: false });
+    });
+    afterEach(() => guarded.close());
+
+    const post = (contextDir: string) =>
+      guarded.inject({
+        method: "POST",
+        url: "/api/sessions",
+        payload: { topic: "Codebase", target: 4, contextDir },
+      });
+
+    it.each([
+      "/",
+      "/etc",
+      "/var",
+      "~",
+      "~/.ssh",
+      "~/.ssh/keys",
+      "~/.claude",
+      "~/.aws",
+      "~/.gnupg",
+      "~/.config",
+      "~/.config/gcloud",
+      "~/..",
+    ])("rejects %s with 400", async (contextDir) => {
+      const res = await post(contextDir);
+      expect(res.statusCode).toBe(400);
+      expect(await store.listSessions()).toEqual([]);
+    });
+
+    it("rejects a symlink that resolves to ~/.claude", async () => {
+      const link = join(scratchDir("socrates-link-"), "innocent");
+      symlinkSync(join(home, ".claude"), link);
+      const res = await post(link);
+      expect(res.statusCode).toBe(400);
+      expect(res.json<{ error: string }>().error).toMatch(/sensitive/);
+    });
+
+    it("accepts an ordinary project folder under home, stored by its real path", async () => {
+      const res = await post("~/code/app");
+      expect(res.statusCode).toBe(201);
+      expect(res.json<SessionMeta>().contextDir).toBe(realpathSync(join(home, "code", "app")));
+    });
   });
 
   it("returns 404 for unknown or malformed session ids", async () => {
